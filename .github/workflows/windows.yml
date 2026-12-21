@@ -1,0 +1,83 @@
+name: Windows x64
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - name: Verify dependency commits
+        shell: pwsh
+        run: |
+          $pins = @{
+            "build/_deps/juce-src" = "c352e2489000ffeb9e397051377d75eef2efe641"
+            "build/_deps/clap_juce_extensions-src" = "cacbc07d54a86f35c2c4430ab37cdb57b6b746da"
+            "build/_deps/clap_juce_extensions-src/clap-libs/clap" = "195b42a004144fab0b3cf95e9c067187d15365b7"
+            "build/_deps/clap_juce_extensions-src/clap-libs/clap-helpers" = "a380c978f429103e08afc1d17e9efbf3e3c96ee2"
+          }
+          foreach ($dir in $pins.Keys) {
+            $actual = git -C $dir rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $actual -ne $pins[$dir]) { throw "Dependency pin mismatch: $dir ($actual)" }
+          }
+      - name: Build all formats and core tests
+        run: cmake --build build --config Release --parallel 2 --target vitamod_engine_tests VitaMod_Standalone VitaMod_VST3 VitaMod_CLAP
+      - name: Test engine
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Stage and verify artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = "build/VitaMod_artefacts/Release"
+          $vst = "$root/VST3/VitaMod.vst3"
+          $clap = "$root/CLAP/VitaMod.clap"
+          $exe = "$root/Standalone/VitaMod.exe"
+          if (!(Test-Path "$vst/Contents/x86_64-win/VitaMod.vst3" -PathType Leaf)) { throw "VST3 x64 bundle missing" }
+          if (!(Test-Path $clap -PathType Leaf)) { throw "CLAP missing" }
+          if (!(Test-Path $exe -PathType Leaf)) { throw "Standalone missing" }
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item $vst dist -Recurse
+          Copy-Item $clap,$exe,README.md,LICENSE,THIRD_PARTY_NOTICES.md dist
+          Copy-Item LICENSES dist -Recurse
+          git rev-parse HEAD | Set-Content dist/SOURCE-COMMIT.txt
+          Get-ChildItem dist -Recurse -File | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $($_.Path.Substring((Resolve-Path dist).Path.Length + 1))" } |
+            Set-Content dist/SHA256SUMS.txt
+      - name: Package exact corresponding source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path source-package | Out-Null
+          git archive --format=zip --output=source-package/VitaMod.zip HEAD
+          if ($LASTEXITCODE) { throw "Project archive failed" }
+          $repos = @{
+            "JUCE" = "build/_deps/juce-src"
+            "clap-juce-extensions" = "build/_deps/clap_juce_extensions-src"
+            "clap" = "build/_deps/clap_juce_extensions-src/clap-libs/clap"
+            "clap-helpers" = "build/_deps/clap_juce_extensions-src/clap-libs/clap-helpers"
+          }
+          foreach ($name in $repos.Keys) {
+            $output = Join-Path (Resolve-Path source-package).Path "$name.zip"
+            git -C $repos[$name] archive --format=zip --output=$output HEAD
+            if ($LASTEXITCODE) { throw "Dependency archive failed: $name" }
+          }
+          Copy-Item dist/SOURCE-COMMIT.txt source-package
+      - name: Upload source and licenses
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: VitaMod-corresponding-source
+          path: source-package/
+          if-no-files-found: error
+      - name: Upload Windows x64 development snapshot
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: VitaMod-Windows-x64
+          path: dist/
+          if-no-files-found: error
