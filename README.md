@@ -2,7 +2,9 @@
 
 Open-source polyphonic modular synthesizer project for Windows x64, with VST3 and CLAP targets and a standalone instrument. Inspired by flexible patching workflows; not affiliated with Vital, Vitalium, u-he, or Image-Line.
 
-**Sprint 1 / 0.1.0:** original sine oscillator, 16 voices, velocity, attack/release envelope, output level, MIDI note handling at sample offsets, basic host parameter/state support and a temporary generic JUCE editor. The instrument is an infrastructure smoke test, not a wavetable or modular engine. No Vital DSP or artwork is imported yet.
+**Sprint 2 / 0.2.0 — Graph Lab:** a development candidate with 16 voices, up to 32 dynamic modules and 96 connections, original band-limited wavetable frames, Vital-derived scalar DSP primitives, sample-rate routing, explicit delayed feedback, ADSR/LFO/random, macros, one-pole filter, VCA and versioned patches. A preliminary routing editor and onscreen keyboard replace the generic editor. This is not the final visual design or full Vital oscillator port.
+ 
+See [Sprint 2 architecture and consolidated testing checklist](docs/Sprint-2.md).
 
 ## Build on Windows x64
 
@@ -38,7 +40,7 @@ Expected outputs (verify actual build artifacts):
 2. Copy the complete VST3 bundle to `C:\Program Files\Common Files\VST3`.
 3. If testing CLAP, copy the CLAP file to `C:\Program Files\Common Files\CLAP`. Host version must support CLAP.
 4. In FL Studio, open Options > Manage plugins, run Find installed plugins, then load VitaMod as an instrument. Check scan errors, both formats, note-on/off, chords, attack/release, save and reopen the project, and render audio. Record FL version, Windows version, audio device, sample rate, buffer size and exact Git SHA.
-5. The quiet polyphonic test oscillator uses fixed 16-voice headroom; raise monitoring level gradually if needed.
+5. Start with modest monitoring level, especially when experimenting with feedback.
 
 ## Project decisions and licensing
 
@@ -47,4 +49,4 @@ Expected outputs (verify actual build artifacts):
 - [Dependency pins](cmake/Dependencies.cmake) and [third-party notices](THIRD_PARTY_NOTICES.md).
 - Project-owned source is GPL-3.0-or-later; JUCE modules are used under AGPLv3, with combined GPL/AGPL obligations under GPLv3 section 13. See [LICENSE](LICENSE), [AGPLv3](LICENSES/AGPL-3.0.txt) and upstream terms. No proprietary JUCE or VST3 SDK license is assumed.
 
-Do not rebrand or redistribute Vital presets, artwork, trademarks or online service access. Any later imported code must retain its specific upstream notices and provenance.
+Do not rebrand or redistribute Vital presets, artwork, trademarks or online service access. Imported scalar DSP snippets retain their specific upstream notices and provenance; later imports must do the same.
