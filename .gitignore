@@ -1,0 +1,9 @@
+/build*/
+/out/
+/core-tests
+/core-tests.exe
+/.vs/
+CMakeUserPresets.json
+*.user
+*.vst3
+*.clap
