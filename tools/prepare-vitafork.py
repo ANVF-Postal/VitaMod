@@ -1379,10 +1379,198 @@ replace(p, "    random_lfos_[index]->reset();\n  }", '''    random_lfos_[index]-
   }
   rackScrolled(rack_viewport_.getViewPositionY());''')
 
+# Dynamic engine milestone 1: separate stable host parameter identities from
+# the audio-thread execution graph. Capacity remains bounded; the plan is
+# recomputed from live controls at each polyphonic processing block.
+p = "src/synthesis/modules/oscillator_execution_plan.h"
+write(p, """// VitaMod contributors. GPL-3.0-or-later.
+// Allocation-free runtime dependency graph; indices are stable slot IDs.
+#pragma once
+#include <array>
+#include <cstddef>
+
+namespace vital {
+  template<std::size_t Capacity>
+  struct OscillatorExecutionPlan {
+    struct Node {
+      bool active = false;
+      int first_dependency = -1;
+      int second_dependency = -1;
+    };
+
+    std::array<int, Capacity> order{};
+    std::array<bool, Capacity> runs{};
+    std::size_t count = 0;
+    std::size_t blocked = 0;
+
+    static OscillatorExecutionPlan build(const std::array<Node, Capacity>& nodes) {
+      OscillatorExecutionPlan plan;
+      std::array<bool, Capacity> resolved{};
+      for (std::size_t i = 0; i < Capacity; ++i)
+        resolved[i] = !nodes[i].active;
+      auto ready = [&](int dependency) {
+        return dependency == -1 ||
+               (dependency >= 0 && static_cast<std::size_t>(dependency) < Capacity &&
+                resolved[static_cast<std::size_t>(dependency)]);
+      };
+      // Stable ascending ID order within a pass. Inactive sources are
+      // explicit zero inputs; cyclic/invalid dependency branches stay silent.
+      for (std::size_t pass = 0; pass < Capacity; ++pass) {
+        bool progressed = false;
+        for (std::size_t i = 0; i < Capacity; ++i) {
+          if (resolved[i]) continue;
+          if (!ready(nodes[i].first_dependency) || !ready(nodes[i].second_dependency)) continue;
+          plan.order[plan.count++] = static_cast<int>(i);
+          plan.runs[i] = true;
+          resolved[i] = true;
+          progressed = true;
+        }
+        if (!progressed) break;
+      }
+      for (std::size_t i = 0; i < Capacity; ++i)
+        if (nodes[i].active && !plan.runs[i]) ++plan.blocked;
+      return plan;
+    }
+  };
+}
+""")
+p = "src/synthesis/modules/oscillator_module.h"
+replace(p, "      SynthOscillator::DistortionType getDistortionType() {", """      // Occupancy is distinct from power, but only powered, present
+      // instances enter the current execution plan.
+      bool isProcessingEnabled() const {
+        return on_ && rack_present_ && on_->value() > 0.5f && rack_present_->value() > 0.5f;
+      }
+      void silence();
+      SynthOscillator::DistortionType getDistortionType() {""")
+p = "src/synthesis/modules/oscillator_module.cpp"
+body(p, "void OscillatorModule::process(int num_samples)", """
+    if (isProcessingEnabled()) {
+      SynthModule::process(num_samples);
+      *was_on_ = true;
+    }
+    else
+      silence();
+""")
+replace(p, "} // namespace vital", """  void OscillatorModule::silence() {
+    output(kRaw)->clearBuffer();
+    output(kLevelled)->clearBuffer();
+    *was_on_ = false;
+  }
+} // namespace vital""")
+p = "src/synthesis/modules/producers_module.cpp"
+replace(p, '#include "producers_module.h"', '#include "producers_module.h"\n#include "oscillator_execution_plan.h"')
+s = read(p)
+a = s.index("    SynthOscillator::DistortionType distortion_types[kNumOscillators];")
+b = s.index("    poly_float* filter1_output", a)
+s = s[:a] + """    using Plan = OscillatorExecutionPlan<kNumOscillators>;
+    std::array<Plan::Node, kNumOscillators> nodes{};
+    for (int i = 0; i < kNumOscillators; ++i) {
+      auto* module = oscillators_[i];
+      nodes[i].active = module->isProcessingEnabled();
+      if (!nodes[i].active) continue;
+      auto distortion = module->getDistortionType();
+      if (SynthOscillator::isFirstModulation(distortion))
+        nodes[i].first_dependency = getFirstModulationIndex(i);
+      if (SynthOscillator::isSecondModulation(distortion))
+        nodes[i].second_dependency = getSecondModulationIndex(i);
+    }
+    const auto plan = Plan::build(nodes);
+
+    // Zero every inactive or blocked source before running any dependency.
+    // This also prevents previous-block samples leaking from FM/RM cycles.
+    for (int i = 0; i < kNumOscillators; ++i) {
+      if (!plan.runs[i])
+        static_cast<OscillatorModule*>(getLocalProcessor(oscillators_[i]))->silence();
+    }
+    for (std::size_t i = 0; i < plan.count; ++i)
+      getLocalProcessor(oscillators_[plan.order[i]])->process(num_samples);
+
+""" + s[b:]
+write(p, s)
+replace(p, "      const poly_float* buffer = oscillators_[i]->output(OscillatorModule::kLevelled)->buffer;",
+        """      // Keep ascending slot-ID mix order for existing presets.
+      if (!plan.runs[i]) continue;
+      const poly_float* buffer = oscillators_[i]->output(OscillatorModule::kLevelled)->buffer;""")
+
+# Planner tests run in the actual standalone smoke-test executable as well
+# as independently on the development machine.
+p = "src/synthesis/modules/oscillator_execution_plan_test.h"
+write(p, """// VitaMod contributors. GPL-3.0-or-later.
+#pragma once
+#include "oscillator_execution_plan.h"
+
+namespace vital {
+  inline bool oscillatorExecutionPlanSelfTest() {
+    using Plan = OscillatorExecutionPlan<4>;
+    std::array<Plan::Node, 4> nodes{};
+    auto plan = Plan::build(nodes);
+    if (plan.count != 0 || plan.blocked != 0) return false;
+    // Add sparse, nonconsecutive identities. A depends on C.
+    nodes[0] = {true, 2, -1};
+    nodes[2] = {true, -1, -1};
+    plan = Plan::build(nodes);
+    if (plan.count != 2 || plan.order[0] != 2 || plan.order[1] != 0) return false;
+    // Remove C without renumbering A: C becomes an explicit zero input.
+    nodes[2].active = false;
+    plan = Plan::build(nodes);
+    if (plan.count != 1 || plan.order[0] != 0 || plan.blocked != 0) return false;
+    // A and C cycle: both are silent, along with D which depends on A.
+    // An unrelated B continues rendering.
+    nodes[2] = {true, 0, -1};
+    nodes[1] = {true, -1, -1};
+    nodes[3] = {true, 0, -1};
+    plan = Plan::build(nodes);
+    if (plan.count != 1 || plan.order[0] != 1 || plan.blocked != 3) return false;
+    // Break the cycle while keeping module identities and recover all nodes.
+    nodes[2].first_dependency = -1;
+    plan = Plan::build(nodes);
+    if (plan.count != 4 || plan.blocked != 0 || plan.order[0] != 1 ||
+        plan.order[1] != 2 || plan.order[2] != 0 || plan.order[3] != 3) return false;
+    // Invalid IDs stay silent rather than indexing outside the graph.
+    nodes[2].first_dependency = 4;
+    plan = Plan::build(nodes);
+    if (plan.count != 1 || plan.blocked != 3) return false;
+    // Exhaustively verify all 625 combinations of inactive/active and
+    // zero/first/second/both dependencies on a four-node ring.
+    for (int configuration = 0; configuration < 625; ++configuration) {
+      int code = configuration;
+      for (int i = 0; i < 4; ++i) {
+        int mode = code % 5;
+        code /= 5;
+        nodes[i] = {mode != 0, mode == 2 || mode == 4 ? (i + 1) % 4 : -1,
+                             mode == 3 || mode == 4 ? (i + 2) % 4 : -1};
+      }
+      plan = Plan::build(nodes);
+      std::array<bool, 4> seen{};
+      for (std::size_t k = 0; k < plan.count; ++k) {
+        int id = plan.order[k];
+        if (id < 0 || id >= 4 || seen[id] || !nodes[id].active) return false;
+        for (int dependency : {nodes[id].first_dependency, nodes[id].second_dependency})
+          if (dependency >= 0 && nodes[dependency].active && !seen[dependency]) return false;
+        seen[id] = true;
+      }
+      std::size_t active = 0;
+      for (int i = 0; i < 4; ++i) {
+        if (nodes[i].active) ++active;
+        if (seen[i] != plan.runs[i]) return false;
+        if (nodes[i].active && !seen[i]) {
+          bool blocked = false;
+          for (int dependency : {nodes[i].first_dependency, nodes[i].second_dependency})
+            if (dependency >= 0 && nodes[dependency].active && !seen[dependency]) blocked = true;
+          if (!blocked) return false;
+        }
+      }
+      if (plan.count + plan.blocked != active) return false;
+    }
+    return true;
+  }
+}
+""")
+
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
 p = "src/standalone/main.cpp"
-replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>')
+replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
 replace(p, '      else if (command.contains(" --help ") || command.contains(" -h ")) {',
         '''      else if (command.contains(" --rack-test ")) {
         struct RackTestSynth : HeadlessSynth {
@@ -1392,6 +1580,9 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
         RackTestSynth synth;
         synth.loadInitPreset();
         auto& controls = synth.getControls();
+        bool planner_ok = vital::oscillatorExecutionPlanSelfTest();
+        std::cout << (planner_ok ? "Runtime oscillator plan: passed 625 graph configurations" :
+                                  "Runtime oscillator plan: failed") << newLine;
         bool ok = controls.count("osc_4_rack_present") && controls.count("filter_2_rack_present");
         if (ok) {
           for (int i = 1; i <= vital::kNumOscillators; ++i)
@@ -1437,9 +1628,65 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
           bool legacy_loaded = synth.loadFromJson(legacy);
           ok = ok && legacy_loaded && controls["osc_4_rack_present"]->value() < 0.5f &&
                controls["filter_1_rack_present"]->value() > 0.5f;
+          // Real audio: independent sources, a mutual FM dependency,
+          // cycle recovery, and removal of a modulation source.
+          synth.loadInitPreset();
+          controls["sample_on"]->set(0.0f);
+          for (int i = 1; i <= vital::kNumOscillators; ++i) {
+            std::string prefix = "osc_" + std::to_string(i);
+            controls[prefix + "_on"]->set(i <= 2 ? 1.0f : 0.0f);
+            controls[prefix + "_rack_present"]->set(i <= 2 ? 1.0f : 0.0f);
+            controls[prefix + "_destination"]->set((float)vital::constants::kEffects);
+            controls[prefix + "_level"]->set(0.7f);
+          }
+          float independent = renderPeak();
+          controls["osc_1_distortion_type"]->set((float)vital::SynthOscillator::kFmOscillatorA);
+          controls["osc_2_distortion_type"]->set((float)vital::SynthOscillator::kFmOscillatorA);
+          float cyclic = renderPeak();
+          controls["osc_2_distortion_type"]->set((float)vital::SynthOscillator::kNone);
+          float recovered = renderPeak();
+          controls["osc_2_rack_present"]->set(0.0f);
+          float absent_source = renderPeak();
+          ok = ok && independent > 0.05f && cyclic >= 0.0f && cyclic < 0.001f &&
+               recovered > 0.05f && absent_source > 0.05f;
+          // Exercise topology changes during the same sustained note as
+          // well: no allSoundsOff, preset load, or graph allocation between edits.
+          auto* engine = synth.getEngine();
+          controls["osc_1_distortion_type"]->set((float)vital::SynthOscillator::kNone);
+          controls["osc_2_rack_present"]->set(0.0f);
+          engine->allSoundsOff();
+          engine->noteOn(60, 0.7f, 0, 0);
+          auto livePeak = [&]() {
+            float peak = 0.0f;
+            // Allow existing gain smoothing to settle; check every sample for
+            // finite output and measure the final block without normalization.
+            for (int block = 0; block < 64; ++block) {
+              engine->process(64);
+              const auto* out = engine->output(0)->buffer;
+              for (int i = 0; i < 64; ++i) {
+                float sample = out[i][0];
+                if (!std::isfinite(sample)) return -1.0f;
+                if (block == 63) peak = std::max(peak, std::abs(sample));
+              }
+            }
+            return peak;
+          };
+          float live_before = livePeak();
+          controls["osc_1_rack_present"]->set(0.0f);
+          float live_removed = livePeak();
+          controls["osc_1_rack_present"]->set(1.0f);
+          float live_restored = livePeak();
+          engine->allSoundsOff();
+          ok = ok && live_before > 0.0001f && live_removed >= 0.0f &&
+               live_removed < 0.001f && live_restored > 0.0001f;
+          std::cout << "Held-note add/remove: " << live_before << ", " << live_removed
+                    << ", " << live_restored << newLine;
+          std::cout << "Independent: " << independent << ", FM cycle: " << cyclic
+                    << ", recovered: " << recovered << ", absent source: " << absent_source << newLine;
           std::cout << "OSC4 peak: " << audible << ", removed: " << muted
                     << ", filter: " << filtered << ", bypass: " << bypassed << newLine;
         }
+        ok = ok && planner_ok;
         std::cout << (ok ? "VitaMod rack self-test passed" : "VitaMod rack self-test failed") << newLine;
         setApplicationReturnValue(ok ? 0 : 1);
         quit();
