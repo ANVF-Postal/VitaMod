@@ -203,6 +203,12 @@ p = "src/interface/editor_components/modulation_button.h"
 replace(p, "kMeterAreaRatio = 0.05f", "kMeterAreaRatio = 0.10f")
 p = "src/interface/editor_components/modulation_button.cpp"
 replace(p, "kMinMeterWidth = 4", "kMinMeterWidth = 7")
+# The upstream track overpaint squared its right corners. Keep the rounded
+# rectangle only; the live modulation indicator uses the same meter bounds.
+replace(p, """  float meter_width = meter_bounds.getWidth();
+  g.fillRect(meter_bounds.getX() + meter_width / 2.0f, meter_bounds.getY(), meter_width / 2, meter_bounds.getHeight());
+""", "")
+
 
 # RAND: waveform above a single control row, preserving all existing parameters.
 p = "src/interface/editor_sections/random_section.cpp"
