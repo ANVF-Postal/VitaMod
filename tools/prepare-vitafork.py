@@ -819,7 +819,6 @@ body(p, "void SynthesisInterface::resized()", '''
 
   int y = 0;
   int button_width = generator_width / vital::kNumOscillators;
-  int remove_height = std::max(12, heading * 7 / 10);
   for (int i = 0; i < vital::kNumOscillators; ++i) {
     auto* presence = oscillator_presence_[i].get();
     bool present = presence->getToggleState();
@@ -829,24 +828,22 @@ body(p, "void SynthesisInterface::resized()", '''
     editor->setVisible(present);
     editor->setBounds(0, y, generator_width, card_height);
     editor->setScrollWheelEnabled(false);
-    if (present) {
-      y += card_height;
-      presence->setBounds(generator_width - button_width, y, button_width, remove_height);
-      y += remove_height + padding;
-    }
+    if (present) y += card_height + padding;
   }
   sample_section_->setBounds(0, y, generator_width, knob);
   sample_section_->setScrollWheelEnabled(false);
   y += knob + padding;
-  int add_x = 0;
-  for (int i = 0; i < vital::kNumOscillators; ++i) {
-    auto* presence = oscillator_presence_[i].get();
-    if (!presence->getToggleState()) {
-      presence->setBounds(add_x, y, std::max(1, button_width - padding), heading);
-      add_x += button_width;
+  int action_x = 0;
+  for (bool occupied : {true, false}) {
+    for (int i = 0; i < vital::kNumOscillators; ++i) {
+      auto* presence = oscillator_presence_[i].get();
+      if (presence->getToggleState() == occupied) {
+        presence->setBounds(action_x, y, std::max(1, button_width - padding), heading);
+        action_x += button_width;
+      }
     }
   }
-  if (add_x) y += heading + padding;
+  y += heading + padding;
   int total_generator = std::max(generator_height, y);
   generator_content_.setSize(generator_width, total_generator);
 
@@ -870,8 +867,9 @@ body(p, "void SynthesisInterface::resized()", '''
   for (int i = 0; i < 2; ++i) {
     auto* presence = filter_presence_[i].get();
     if (!presence->getToggleState()) {
-      presence->setBounds(x, filter_card_height + padding, filter_width, heading);
-      x += filter_width + padding;
+      int add_width = std::max(heading * 3, filter_width / 3);
+      presence->setBounds(x, std::max(0, (filter_card_height - heading) / 2), add_width, heading);
+      x += add_width + padding;
     }
   }
   int total_filter = std::max(getWidth(), x - padding);
@@ -1114,6 +1112,272 @@ void ModulationInterface::checkNumShown() {
     resized();
     rackScrolled(rack_viewport_.getViewPositionY());
   }''')
+
+# Independent, mixed-type modulation source sidebar.
+p = "src/interface/editor_components/modulation_tab_selector.h"
+replace(p, "    int getNumModulationsToShow();", '''    int getNumModulationsToShow();
+    void setExternalLayout(bool external) { external_layout_ = external; }''')
+replace(p, "    bool vertical_;", "    bool external_layout_ = false;\n    bool vertical_;")
+p = "src/interface/editor_components/modulation_tab_selector.cpp"
+replace(p, "void ModulationTabSelector::checkNumShown(bool should_repaint) {\n  int num_to_show", '''void ModulationTabSelector::checkNumShown(bool should_repaint) {
+  if (external_layout_) return;
+  int num_to_show''')
+p = "src/interface/editor_components/modulation_button.h"
+replace(p, "    void disconnectIndex(int index);", '''    void disconnectIndex(int index);
+    std::function<void(int)> onReorder;''')
+p = "src/interface/editor_components/modulation_button.cpp"
+replace(p, "    if (connections.empty())\n      return;", "    if (connections.empty() && !onReorder)\n      return;")
+replace(p, "    PopupItems options;\n    std::string disconnect", '''    PopupItems options;
+    if (onReorder) {
+      options.addItem(100000, "Move up");
+      options.addItem(100001, "Move down");
+    }
+    std::string disconnect''')
+replace(p, "parent->showPopupSelector(this, e.getPosition(), options, [=](int selection) { disconnectIndex(selection); });", '''parent->showPopupSelector(this, e.getPosition(), options, [=](int selection) {
+      if (onReorder && (selection == 100000 || selection == 100001))
+        onReorder(selection == 100000 ? -1 : 1);
+      else
+        disconnectIndex(selection);
+    });''')
+replace(p, "void ModulationButton::mouseWheelMove(const MouseEvent& e, const MouseWheelDetails& wheel) {", '''void ModulationButton::mouseWheelMove(const MouseEvent& e, const MouseWheelDetails& wheel) {
+  if (onReorder && !e.mods.isAnyMouseButtonDown()) {
+    if (auto* viewport = findParentComponentOfClass<Viewport>()) {
+      int delta = (int)std::round(wheel.deltaY * getHeight() * 3);
+      if (delta == 0 && wheel.deltaY != 0.0f) delta = wheel.deltaY > 0.0f ? 1 : -1;
+      viewport->setViewPosition(0, viewport->getViewPositionY() - delta);
+      return;
+    }
+  }''')
+p = "src/interface/editor_sections/modulation_interface.h"
+replace(p, "    void addModulator(int group);", '''    void addModulator(int group);
+    void layoutSourceTabs();
+    void moveSourceTab(ModulationButton* button, int direction);
+    void sourceListScrolled(int position);
+    Component source_content_;
+    RackViewport source_viewport_;
+    std::unique_ptr<OpenGlScrollBar> source_scroll_;
+    std::vector<ModulationButton*> source_order_;
+    int source_tab_height_ = 1;
+    int source_footer_height_ = 1;''')
+p = "src/interface/editor_sections/modulation_interface.cpp"
+replace(p, "  addAndMakeVisible(rack_viewport_);", '''  addAndMakeVisible(source_viewport_);
+  source_viewport_.setViewedComponent(&source_content_, false);
+  source_viewport_.setScrollBarsShown(false, false, true, false);
+  source_viewport_.onScroll = [this](int position) { sourceListScrolled(position); };
+  source_scroll_ = std::make_unique<OpenGlScrollBar>();
+  source_scroll_->setShrinkLeft(true);
+  addAndMakeVisible(source_scroll_.get());
+  addOpenGlComponent(source_scroll_->getGlComponent());
+  source_scroll_->addListener(this);
+  addAndMakeVisible(rack_viewport_);''')
+for name,capacity in [("envelope","kNumEnvelopes"),("lfo","kNumLfos"),("random","kNumRandomLfos")]:
+    obj = name + "_tab_selector_"
+    replace(p, f"  rack_.addAndMakeVisible({obj}.get());", f'''  addAndMakeVisible({obj}.get());
+  {obj}->setExternalLayout(true);
+  for (int i = 0; i < vital::{capacity}; ++i) {{
+    auto* button = {obj}->getButton(i);
+    source_content_.addAndMakeVisible(button);
+    button->onReorder = [this, button](int direction) {{ moveSourceTab(button, direction); }};
+    button->setVisible(false);
+  }}''')
+    replace(p, f"  {obj}->connectRight(true);", f"  {obj}->connectRight(false);")
+replace(p, "    rack_.addAndMakeVisible(button);", "    source_content_.addAndMakeVisible(button);")
+replace(p, "  rack_viewport_.onScroll = {};", '''  source_viewport_.onScroll = {};
+  source_scroll_->removeListener(this);
+  source_viewport_.setViewedComponent(nullptr, false);
+  rack_viewport_.onScroll = {};''')
+replace(p, "void ModulationInterface::scrollBarMoved(ScrollBar*, double position) {\n  rack_viewport_.setViewPosition(0, (int)position);", '''void ModulationInterface::scrollBarMoved(ScrollBar* bar, double position) {
+  if (bar == source_scroll_.get()) source_viewport_.setViewPosition(0, (int)position);
+  else rack_viewport_.setViewPosition(0, (int)position);''')
+replace(p, "void ModulationInterface::rackScrolled(int position) {", '''void ModulationInterface::sourceListScrolled(int position) {
+  if (laying_out_ || !source_scroll_) return;
+  source_scroll_->setCurrentRange(position, source_viewport_.getHeight(), dontSendNotification);
+  repaintBackground();
+  if (auto* parent = findParentComponentOfClass<FullInterface>())
+    parent->modulationRackScrolled();
+}
+
+void ModulationInterface::rackScrolled(int position) {''')
+body(p, "void ModulationInterface::paintBackground(Graphics& g)", '''
+  g.fillAll(findColour(Skin::kBackground, true));
+  paintBackgroundShadow(g);
+  g.saveState();
+  g.reduceClipRegion(rack_viewport_.getBounds());
+  auto paintEditor = [&](SynthSection* editor) {
+    if (!editor->isVisible()) return;
+    auto bounds = getLocalArea(editor, editor->getLocalBounds());
+    paintBody(g, bounds);
+    paintChildBackground(g, editor);
+    paintBorder(g, bounds);
+  };
+  for (auto& editor : envelopes_) paintEditor(editor.get());
+  for (auto& editor : lfos_) paintEditor(editor.get());
+  for (auto& editor : random_lfos_) paintEditor(editor.get());
+  g.restoreState();
+  g.saveState();
+  g.reduceClipRegion(source_viewport_.getBounds());
+  for (auto* button : source_order_)
+    if (button->isVisible()) paintOpenGlBackground(g, button);
+  g.restoreState();
+  paintChildBackground(g, keyboard_modulations_top_.get());
+  paintChildBackground(g, keyboard_modulations_bottom_.get());
+''')
+body(p, "void ModulationInterface::paintBackgroundShadow(Graphics& g)", '''
+  g.saveState();
+  g.reduceClipRegion(rack_viewport_.getBounds());
+  paintTabShadow(g, getLocalArea(envelopes_[0].get(), envelopes_[0]->getLocalBounds()));
+  paintTabShadow(g, getLocalArea(lfos_[0].get(), lfos_[0]->getLocalBounds()));
+  paintTabShadow(g, getLocalArea(random_lfos_[0].get(), random_lfos_[0]->getLocalBounds()));
+  g.restoreState();
+  paintTabShadow(g, source_viewport_.getBounds());
+  paintTabShadow(g, keyboard_modulations_top_->getBounds());
+  paintTabShadow(g, keyboard_modulations_bottom_->getBounds());
+''')
+body(p, "void ModulationInterface::resized()", '''
+  if (getWidth() <= 0 || getHeight() <= 0) return;
+  laying_out_ = true;
+  int padding = std::max(1, (int)getPadding());
+  int notes_height = std::max(32, getHeight() / 10);
+  int notes_y = getHeight() - notes_height;
+  int rack_height = std::max(1, notes_y - padding);
+  int scroll_width = std::max(8, (int)findValue(Skin::kLargePadding));
+  int mod_width = (int)findValue(Skin::kModulationButtonWidth);
+  int rack_x = mod_width + scroll_width + padding;
+  int rack_width = std::max(1, getWidth() - rack_x - scroll_width);
+  int knob_height = (int)getKnobSectionHeight();
+  source_tab_height_ = std::max(1, (std::max(3 * knob_height, rack_height * 43 / 100) + 2) / 4);
+  source_footer_height_ = std::max(16, (int)findValue(Skin::kTextButtonHeight));
+  int envelope_height = 3 * source_tab_height_;
+  int lfo_height = 4 * source_tab_height_;
+  int random_height = 2 * source_tab_height_;
+  int lfo_y = envelope_height + padding;
+  int random_y = lfo_y + lfo_height + padding;
+  int content_height = random_y + random_height;
+  int position = rack_viewport_.getViewPositionY();
+
+  source_viewport_.setBounds(0, 0, mod_width, rack_height);
+  source_scroll_->setBounds(mod_width + 1, 0, scroll_width - 2, rack_height);
+  source_scroll_->setColor(findColour(Skin::kLightenScreen, true));
+  layoutSourceTabs();
+
+  rack_viewport_.setBounds(rack_x, 0, rack_width, rack_height);
+  rack_.setSize(rack_width, content_height);
+  for (auto& editor : envelopes_) editor->setBounds(0, 0, rack_width, envelope_height);
+  for (auto& editor : lfos_) editor->setBounds(0, lfo_y, rack_width, lfo_height);
+  for (auto& editor : random_lfos_) editor->setBounds(0, random_y, rack_width, random_height);
+
+  const int half = (getWidth() - padding) / 2;
+  keyboard_modulations_top_->setBounds(0, notes_y, half, notes_height);
+  keyboard_modulations_bottom_->setBounds(half + padding, notes_y,
+      getWidth() - half - padding, notes_height);
+  envelope_tab_selector_->setFontSize(getModFontSize());
+  lfo_tab_selector_->setFontSize(getModFontSize());
+  random_tab_selector_->setFontSize(getModFontSize());
+  keyboard_modulations_top_->setFontSize(getModFontSize());
+  keyboard_modulations_bottom_->setFontSize(getModFontSize());
+  for (auto& editor : envelopes_) editor->setScrollWheelEnabled(false);
+  for (auto& editor : lfos_) editor->setScrollWheelEnabled(false);
+  for (auto& editor : random_lfos_) editor->setScrollWheelEnabled(false);
+  rack_scroll_bar_->setBounds(rack_x + rack_width + 1, 0, scroll_width - 2, rack_height);
+  rack_scroll_bar_->setColor(findColour(Skin::kLightenScreen, true));
+  rack_scroll_bar_->setRangeLimits(0.0, content_height, dontSendNotification);
+  rack_viewport_.setViewPosition(0, position);
+  rack_scroll_bar_->setCurrentRange(rack_viewport_.getViewPositionY(), rack_height, dontSendNotification);
+  laying_out_ = false;
+  SynthSection::resized();
+''')
+replace(p, "void ModulationInterface::reset() {", '''void ModulationInterface::reset() {
+  envelope_tab_selector_->setMinModulationsShown(kMinEnvelopeModulationsToShow);
+  lfo_tab_selector_->setMinModulationsShown(kMinLfoModulationsToShow);
+  random_tab_selector_->setMinModulationsShown(kMinRandomModulationsToShow);
+  source_order_.clear();
+  resized();
+  source_viewport_.setViewPosition(0, 0);
+  rack_viewport_.setViewPosition(0, 0);''')
+# Preserve old reset of source selection, then restore scroll.
+replace(p, "  keyboard_modulations_bottom_->reset();", '''  keyboard_modulations_bottom_->reset();
+  rack_viewport_.setViewPosition(0, 0);
+  source_viewport_.setViewPosition(0, 0);
+  sourceListScrolled(0);''')
+body(p, "void ModulationInterface::addModulator(int group)", '''
+  ModulationTabSelector* selectors[] = {envelope_tab_selector_.get(), lfo_tab_selector_.get(),
+                                        random_tab_selector_.get()};
+  const int capacities[] = {vital::kNumEnvelopes, vital::kNumLfos, vital::kNumRandomLfos};
+  auto* selector = selectors[group];
+  int shown = selector->getNumModulationsToShow();
+  if (shown >= capacities[group]) return;
+  selector->setMinModulationsShown(shown + 1);
+  resized();
+  selector->modulationClicked(selector->getButton(shown));
+  sourceListScrolled(source_viewport_.getViewPositionY());
+''')
+replace(p, "void ModulationInterface::checkNumShown() {", '''void ModulationInterface::layoutSourceTabs() {
+  ModulationTabSelector* selectors[] = {envelope_tab_selector_.get(), lfo_tab_selector_.get(),
+                                        random_tab_selector_.get()};
+  const int capacities[] = {vital::kNumEnvelopes, vital::kNumLfos, vital::kNumRandomLfos};
+  const char* add_names[] = {"+ ENV", "+ LFO", "+ RAND"};
+  const char* full_names[] = {"ENV FULL", "LFO FULL", "RAND FULL"};
+  std::vector<ModulationButton*> active;
+  for (int g = 0; g < 3; ++g) {
+    shown_counts_[g] = selectors[g]->getNumModulationsToShow();
+    for (int i = 0; i < capacities[g]; ++i) {
+      auto* button = selectors[g]->getButton(i);
+      bool visible = i < shown_counts_[g];
+      button->setVisible(visible);
+      if (visible) active.push_back(button);
+    }
+  }
+  source_order_.erase(std::remove_if(source_order_.begin(), source_order_.end(),
+       [&](ModulationButton* button) { return std::find(active.begin(), active.end(), button) == active.end(); }),
+       source_order_.end());
+  for (auto* button : active)
+    if (std::find(source_order_.begin(), source_order_.end(), button) == source_order_.end())
+      source_order_.push_back(button);
+  int y = 0;
+  int width = source_viewport_.getWidth();
+  int position = source_viewport_.getViewPositionY();
+  for (auto* button : source_order_) {
+    button->setBounds(0, y, width, std::max(1, source_tab_height_ - 1));
+    y += source_tab_height_;
+  }
+  for (int g = 0; g < 3; ++g) {
+    bool available = shown_counts_[g] < capacities[g];
+    add_modulator_[g]->setEnabled(available);
+    add_modulator_[g]->setText(available ? add_names[g] : full_names[g]);
+    add_modulator_[g]->setBounds(0, y, width, source_footer_height_);
+    y += source_footer_height_ + 1;
+  }
+  source_content_.setSize(width, std::max(y, source_viewport_.getHeight()));
+  source_scroll_->setRangeLimits(0, source_content_.getHeight(), dontSendNotification);
+  source_viewport_.setViewPosition(0, position);
+  source_scroll_->setCurrentRange(source_viewport_.getViewPositionY(), source_viewport_.getHeight(), dontSendNotification);
+}
+
+void ModulationInterface::moveSourceTab(ModulationButton* button, int direction) {
+  auto it = std::find(source_order_.begin(), source_order_.end(), button);
+  if (it == source_order_.end()) return;
+  int index = static_cast<int>(it - source_order_.begin());
+  int target = index + direction;
+  if (target < 0 || target >= static_cast<int>(source_order_.size())) return;
+  std::swap(source_order_[index], source_order_[target]);
+  laying_out_ = true;
+  layoutSourceTabs();
+  laying_out_ = false;
+  sourceListScrolled(source_viewport_.getViewPositionY());
+}
+
+void ModulationInterface::checkNumShown() {''')
+# Scroll right editor column to selected family; do not grow editor with tab count.
+replace(p, "    envelopes_[index]->reset();\n  }", '''    envelopes_[index]->reset();
+    rack_viewport_.setViewPosition(0, envelopes_[index]->getY());
+  }''')
+replace(p, "    lfos_[index]->reset();\n  }", '''    lfos_[index]->reset();
+    rack_viewport_.setViewPosition(0, lfos_[index]->getY());
+  }''')
+replace(p, "    random_lfos_[index]->reset();\n  }", '''    random_lfos_[index]->reset();
+    rack_viewport_.setViewPosition(0, random_lfos_[index]->getY());
+  }
+  rackScrolled(rack_viewport_.getViewPositionY());''')
 
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
