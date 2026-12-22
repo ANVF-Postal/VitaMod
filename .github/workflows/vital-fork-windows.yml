@@ -1,4 +1,4 @@
-name: VitaMod fork offline standalone
+name: VitaMod fork offline Windows builds
 on:
   push:
     branches: [vital-base-experiment]
@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Prepare offline standalone sources
+      - name: Prepare offline Windows sources
         shell: pwsh
         run: |
           python tools/prepare-vitafork.py vital-fork fork-build-source
@@ -55,5 +55,48 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: VitaMod-Fork-Windows-x64
+          path: dist/
+          if-no-files-found: error
+
+  vst3:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Prepare offline Windows sources
+        shell: pwsh
+        run: |
+          python tools/prepare-vitafork.py vital-fork fork-build-source
+          if ($LASTEXITCODE -ne 0) { throw "Offline source preparation failed" }
+      - name: Compile Windows VST3
+        shell: pwsh
+        run: |
+          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
+          if (!$msbuild) { throw "MSBuild not found" }
+          & $msbuild fork-build-source/plugin/builds/vs17/Vial.sln /m:2 /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /verbosity:minimal
+          if ($LASTEXITCODE -ne 0) { throw "VST3 compilation failed" }
+      - name: Check plugin binary and package VST3
+        shell: pwsh
+        run: |
+          $plugin = Resolve-Path fork-build-source/plugin/builds/vs17/x64/Release/VST3/VitaMod.vst3
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$dumpbin) { throw "dumpbin not found" }
+          $headers = & $dumpbin.FullName /headers $plugin
+          if ($LASTEXITCODE -ne 0 -or !($headers -match '8664 machine')) { throw "Expected x64 PE binary" }
+          $exports = & $dumpbin.FullName /exports $plugin
+          if ($LASTEXITCODE -ne 0 -or !($exports -match 'GetPluginFactory')) { throw "Missing VST3 factory export" }
+          $bundle = "dist/VitaMod.vst3/Contents/x86_64-win"
+          New-Item -ItemType Directory -Path $bundle -Force | Out-Null
+          Copy-Item $plugin "$bundle/VitaMod.vst3"
+          Copy-Item fork-build-source/LICENSE dist/
+          Copy-Item fork-build-source/VITAMOD-BUILD.txt dist/
+          Copy-Item docs/Vital-fork-first-build.md dist/README.md
+          git rev-parse HEAD | Set-Content dist/SOURCE-COMMIT.txt
+          Get-FileHash "$bundle/VitaMod.vst3" -Algorithm SHA256 | Format-List | Out-File dist/SHA256.txt
+      - name: Upload Windows VST3 test build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: VitaMod-Fork-VST3-Windows-x64
           path: dist/
           if-no-files-found: error

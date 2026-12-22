@@ -1,4 +1,4 @@
-# VitaMod fork — first offline standalone test
+# VitaMod fork — offline standalone and VST3 test
 
 This is an experimental build from the verified public Vital 1.0.6 source
 snapshot. The existing VitaMod graph-lab branches remain independent.
@@ -13,15 +13,14 @@ and the unused legacy SDK are not part of the standalone build. Online account,
 content downloads, update and text-to-wavetable transport calls are disabled;
 the source preparation gate rejects remaining transport call sites. The
 application is renamed, has isolated local settings/preset directories, new
-original logo resources and a dark graphite/blue VitaMod skin. The original
+original logo resources and a neutral charcoal VitaMod skin with purple, turquoise and amber accents. The original
 copyright notices and licenses are retained.
 
 The note-related modulation sources are now laid out as a single eight-source
 row below a full-width RAND editor. This build retains the fixed upstream
 module counts, original tab-selection behavior, and stock audio routing
 architecture. Independent scrolling and dynamic module counts are next steps,
-not part of this baseline. The standalone build is the first target; VST3 and
-CLAP are deferred pending dependency and identity work.
+not part of this baseline. Standalone and VST3 compile in parallel. The VST3 target uses a distinct plugin identity, not Vital’s. CLAP is deferred because the bundled JUCE version predates CLAP integration.
 
 ## Test on Windows
 
@@ -33,6 +32,13 @@ selection/warp and filters operate, envelopes/LFOs/RAND display properly, the
 eight note sources appear in the expected order, and a locally saved preset
 reloads. Verify the UI also opens offline. Report OS, driver, audio device and
 any errors/screenshots.
+
+For the **VitaMod-Fork-VST3-Windows-x64** artifact, extract the archive and
+copy the whole VitaMod.vst3 folder into C:\Program Files\Common Files\VST3.
+Rescan plugins in your DAW and look for VitaMod Fork. Test discovery, opening
+and closing the editor, playing MIDI, saving/restoring a DAW session, automation,
+and multiple instances. The CI verifies the x64 binary and VST3 factory export,
+not loading in an actual DAW. The plugin is experimental.
 
 The workflow's command-line version smoke test is not an interactive UI or DSP
 validation. A Windows visual/audio smoke test is necessary. Do not install this
