@@ -64,6 +64,17 @@ replace(p, 'getChildFile("vial")', 'getChildFile("vitamod-fork")')
 replace(p, 'getChildFile("Vial")', 'getChildFile("VitaMod Fork")', 2)
 body(p, "bool LoadSave::shouldCheckForUpdates()", "return false;")
 body(p, "bool LoadSave::shouldWorkOffline()", "return true;")
+replace(p,'~/.local/share/vital/','~/.local/share/vitamod-fork/')
+body(p,"bool LoadSave::hasDataDirectory()", "return getDataDirectory().isDirectory();")
+p = "src/common/startup.cpp"
+replace(p,"  if (!LoadSave::isInstalled())\n    return;", """  // Initialize local user folders without a downloaded content package.
+  LoadSave::getUserPresetDirectory();
+  LoadSave::getUserWavetableDirectory();
+  LoadSave::getUserSampleDirectory();
+  LoadSave::getUserLfoDirectory();
+  LoadSave::getUserSkinDirectory();
+  if (!LoadSave::isInstalled())
+    return;""")
 replace("src/standalone/main.cpp", "wavetable (vital.audio)", "wavetable (VitaMod)")
 # Disable services at the call sites and the transport methods themselves.
 p = "src/interface/editor_sections/full_interface.cpp"
@@ -90,6 +101,12 @@ replace(p,'''  std::string logged_in_as = loggedInName();
     options.addItem(kLogOut, "Log out - " + redactEmail(logged_in_as).toStdString());''', '  // No account menu in VitaMod.')
 p = "src/interface/editor_sections/preset_browser.cpp"
 body(p,"void PresetBrowser::buttonClicked(Button* clicked_button)", "if (clicked_button != store_button_.get())\n    filterPresets();")
+p = "src/interface/editor_sections/authentication_section.h"
+replace(p,'url.launchInDefaultBrowser();','/* Offline VitaMod: no password-recovery web link. */')
+p = "src/interface/editor_sections/popup_browser.cpp"
+replace(p,'url.launchInDefaultBrowser();','/* Offline VitaMod: no store web link. */')
+body(p,"void PopupBrowser::checkNoContent()", "if (search_box_) search_box_->setVisible(true);\n  download_button_->setVisible(false);")
+body(p,"void PopupBrowser::checkStoreButton()", "store_button_->setVisible(false);")
 p = "src/interface/editor_sections/about_section.cpp"
 replace(p,'"VIAL"','"VITAMOD"')
 replace(p,'String("Check for updates")','String("Offline build")')
@@ -127,6 +144,7 @@ for symbol, value in resources.items():
     s=re.sub(r"(numBytes\s*=\s*)\d+(;\s*return\s+"+symbol+r"\s*;)",lambda m:m.group(1)+str(length)+m.group(2),s)
 write(p,s);write(hdr,h)
 replace("src/interface/look_and_feel/paths.h","BinaryData::vital_v_svg, BinaryData::vital_ring_svgSize","BinaryData::vital_v_svg, BinaryData::vital_v_svgSize")
+replace("src/interface/look_and_feel/paths.h","kLogoWidth = 1701","kLogoWidth = 100")
 # Keep eight real source selectors in a single horizontal row; the fixed-capacity
 # upstream ENV/LFO/RAND tabs are retained for the baseline. Scroll conversion
 # follows after real native build verification.
