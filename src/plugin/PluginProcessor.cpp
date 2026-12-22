@@ -6,7 +6,7 @@
 #include <functional>
 #include <vector>
 
-class GraphEditor;
+class RackEditor;
 
 class VitaModProcessor final : public juce::AudioProcessor {
 public:
@@ -166,14 +166,12 @@ Patch demoPatch() {
 }
 }
 
-class GraphEditor final : public juce::AudioProcessorEditor, private juce::Timer {
+class GraphEditor final : public juce::Component, private juce::Timer {
 public:
     explicit GraphEditor(VitaModProcessor& processor)
-        : juce::AudioProcessorEditor(processor), proc(processor),
+        : proc(processor),
           keyboard(proc.keyboard,juce::MidiKeyboardComponent::horizontalKeyboard),
           modules("Modules",&nodeRows), cables("Cables",&edgeRows) {
-        setResizable(true,true);setResizeLimits(940,620,1600,1100);
-        setSize(1020,690);
         for(auto* c:{static_cast<juce::Component*>(&modules),static_cast<juce::Component*>(&cables),
                     static_cast<juce::Component*>(&keyboard),static_cast<juce::Component*>(&kind),
                     static_cast<juce::Component*>(&global),static_cast<juce::Component*>(&source),
@@ -227,6 +225,7 @@ public:
         patch=proc.snapshot();seen=proc.revision.load();refresh();report("Ready - select a module, then connect its signal");
         startTimerHz(10);
     }
+    void focusNode(Id id) { patch=proc.snapshot(); seen=proc.revision.load(); selected=id; refresh(); }
     ~GraphEditor() override {stopTimer();modules.setModel(nullptr);cables.setModel(nullptr);}
     void paint(juce::Graphics& g) override {
         g.fillAll(juce::Colour(0xff111920));
@@ -331,5 +330,6 @@ private:
     std::array<juce::Slider,3> master;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>,3> attachments;
 };
-juce::AudioProcessorEditor* VitaModProcessor::createEditor() {return new GraphEditor(*this);}
+#include "RackEditor.h"
+juce::AudioProcessorEditor* VitaModProcessor::createEditor() {return new RackEditor(*this);}
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new VitaModProcessor(); }
