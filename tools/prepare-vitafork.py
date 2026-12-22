@@ -1014,13 +1014,22 @@ replace(p, "  if (modulation_interface_ && modulation_interface_->isParentOf(com
     return;
   }
   if (modulation_interface_ && modulation_interface_->isParentOf(component)) {""")
+# Expose the additional real oscillator in the modulation matrix destination menu.
+p = "src/interface/editor_sections/modulation_matrix.cpp"
+replace(p, '    { "osc_3_", "Oscillator 3", true },',
+        '    { "osc_3_", "Oscillator 3", true },\n    { "osc_4_", "Oscillator 4", true },')
+
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
 p = "src/standalone/main.cpp"
 replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>')
 replace(p, '      else if (command.contains(" --help ") || command.contains(" -h ")) {',
         '''      else if (command.contains(" --rack-test ")) {
-        HeadlessSynth synth;
+        struct RackTestSynth : HeadlessSynth {
+          using SynthBase::saveToJson;
+          using SynthBase::loadFromJson;
+        };
+        RackTestSynth synth;
         synth.loadInitPreset();
         auto& controls = synth.getControls();
         bool ok = controls.count("osc_4_rack_present") && controls.count("filter_2_rack_present");
@@ -1058,6 +1067,16 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
                controls["osc_4_rack_present"]->value() > 0.5f &&
                controls["filter_1_rack_present"]->value() < 0.5f &&
                renderPeak() > 0.05f;
+          auto legacy = state;
+          legacy["synth_version"] = "1.0.6";
+          auto& settings = legacy["settings"];
+          settings.erase("osc_4_rack_present");
+          settings.erase("osc_4_on");
+          settings.erase("filter_1_rack_present");
+          if (settings["wavetables"].size() == 4) settings["wavetables"].erase(3);
+          bool legacy_loaded = synth.loadFromJson(legacy);
+          ok = ok && legacy_loaded && controls["osc_4_rack_present"]->value() < 0.5f &&
+               controls["filter_1_rack_present"]->value() > 0.5f;
           std::cout << "OSC4 peak: " << audible << ", removed: " << muted
                     << ", filter: " << filtered << ", bypass: " << bypassed << newLine;
         }
