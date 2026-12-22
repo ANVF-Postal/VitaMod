@@ -1,0 +1,45 @@
+name: Import pinned Vital research source
+on:
+  push:
+    branches: [vital-base-experiment]
+    paths: [.github/workflows/import-vital.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    if: github.ref == 'refs/heads/vital-base-experiment'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      UPSTREAM_COMMIT: 636ca0ef517a4db087a6a08a6a8a5e704e21f836
+      UPSTREAM_TREE: 3184d02422d0c5679b61769c82eefca3df5ae5bf
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Clone exact public upstream snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git cat-file -e HEAD:vital-fork 2>/dev/null; then
+            echo "Source is already imported; refusing to overwrite subsequent modifications."
+            exit 0
+          fi
+          git clone --no-checkout --depth 1 https://github.com/mtytel/vital.git "$RUNNER_TEMP/vital-upstream"
+          git -C "$RUNNER_TEMP/vital-upstream" fetch --depth 1 origin "$UPSTREAM_COMMIT"
+          git -C "$RUNNER_TEMP/vital-upstream" checkout --detach "$UPSTREAM_COMMIT"
+          test "$(git -C "$RUNNER_TEMP/vital-upstream" rev-parse HEAD)" = "$UPSTREAM_COMMIT"
+          test "$(git -C "$RUNNER_TEMP/vital-upstream" rev-parse HEAD^{tree})" = "$UPSTREAM_TREE"
+          git config core.autocrlf false
+          mkdir vital-fork
+          git -C "$RUNNER_TEMP/vital-upstream" archive "$UPSTREAM_COMMIT" | tar -x -C vital-fork
+          git add -f vital-fork
+          staged_tree="$(git write-tree)"
+          test "$(git rev-parse "$staged_tree:vital-fork")" = "$UPSTREAM_TREE"
+          git config user.name "VitaMod source import"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Import exact Vital GPL source snapshot at $UPSTREAM_COMMIT"
+          git push origin HEAD:refs/heads/vital-base-experiment
+          echo "Verified upstream tree: $UPSTREAM_TREE"
+          echo "No upstream executable was built or run."
