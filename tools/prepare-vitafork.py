@@ -195,32 +195,291 @@ for target in ("standalone", "plugin"):
 
 replace("src/interface/look_and_feel/paths.h","BinaryData::vital_v_svg, BinaryData::vital_ring_svgSize","BinaryData::vital_v_svg, BinaryData::vital_v_svgSize")
 replace("src/interface/look_and_feel/paths.h","kLogoWidth = 1701","kLogoWidth = 100")
-# Keep eight real source selectors in a single horizontal row; the fixed-capacity
-# upstream ENV/LFO/RAND tabs are retained for the baseline. Scroll conversion
-# follows after real native build verification.
+# Fixed note sources retain their parameter identities.
 p = "src/interface/editor_sections/modulation_interface.cpp"
-replace(p,"int active_height = getHeight() - 2 * padding;","int notes_height = std::max(32, getHeight() / 10);\n  int active_height = getHeight() - notes_height - 3 * padding;")
-replace(p,"int envelope_height = (active_height * kMinEnvelopeModulationsToShow * 1.0f) / kMinTotalModulations;","int envelope_height = active_height * 34 / 100;")
-replace(p,"int lfo_height = (active_height * kMinLfoModulationsToShow * 1.0f) / kMinTotalModulations;","int lfo_height = active_height * 43 / 100;")
-begin="  int keyboard_width = mod_width * 4;"
-end="  envelope_tab_selector_->setFontSize"
-s=read(p);a=s.index(begin);b=s.index(end,a)
-s=s[:a]+'''  int random_y = lfo_bounds.getBottom() + padding;
-  int notes_y = getHeight() - notes_height;
-  int random_height = std::max(1, notes_y - padding - random_y);
-  random_tab_selector_->setBounds(0, random_y, mod_width, random_height);
-  Rectangle<int> random_bounds(mod_width, random_y, active_width - mod_width, random_height);
-  for (int i = 0; i < vital::kNumRandomLfos; ++i)
-    random_lfos_[i]->setBounds(random_bounds);
+replace(p,'keyboard_modulations_bottom_->getButton(0)->overrideText("PRESSURE");','keyboard_modulations_bottom_->getButton(0)->overrideText("PRESSURE");\n  keyboard_modulations_bottom_->getButton(3)->overrideText("RAND");')
+# Wide source meters: the same bounds drive the track, label inset and live meter.
+p = "src/interface/editor_components/modulation_button.h"
+replace(p, "kMeterAreaRatio = 0.05f", "kMeterAreaRatio = 0.10f")
+p = "src/interface/editor_components/modulation_button.cpp"
+replace(p, "kMinMeterWidth = 4", "kMinMeterWidth = 7")
 
-  const int half = (active_width - padding) / 2;
+# RAND: waveform above a single control row, preserving all existing parameters.
+p = "src/interface/editor_sections/random_section.cpp"
+replace(p, "int frequency_right = getWidth() - widget_margin;",
+        "int frequency_right = sync_type_->getX() - widget_margin;")
+replace(p, 'drawLabel(g, TRANS("STYLE"),', 'drawLabel(g, TRANS("MODE"),')
+replace(p, 'drawLabel(g, TRANS("FREQUENCY"),', 'drawLabel(g, TRANS("TEMPO"),')
+s = read(p)
+a = s.index("  int knob_section_height = getKnobSectionHeight();", s.index("void RandomSection::resized()"))
+b = s.index("  tempo_->setBounds", a)
+s = s[:a] + '''  int margin = std::max(1, (int)findValue(Skin::kWidgetMargin));
+  int available_height = std::max(1, getHeight() - 3 * margin);
+  int row_height = std::min((int)getKnobSectionHeight(), std::max(1, available_height * 36 / 100));
+  int viewer_height = std::max(1, available_height - row_height);
+  viewer_->setBounds(margin, margin, std::max(1, getWidth() - 2 * margin), viewer_height);
+
+  int control_y = viewer_->getBottom() + margin;
+  int control_width = std::max(4, getWidth() - 5 * margin);
+  int style_width = control_width * 27 / 100;
+  int tempo_width = control_width * 29 / 100;
+  int sync_width = (control_width - style_width - tempo_width) / 2;
+  style_->setBounds(margin, control_y, style_width, row_height);
+  int frequency_x = style_->getRight() + margin;
+  placeTempoControls(frequency_x, control_y, tempo_width, row_height, frequency_.get(), sync_.get());
+  int sync_x = frequency_x + tempo_width + margin;
+  int button_height = std::min(row_height, (int)findValue(Skin::kTextButtonHeight));
+  int button_y = control_y + (row_height - button_height) / 2;
+  sync_type_->setBounds(sync_x, button_y, sync_width, button_height);
+  stereo_->setBounds(sync_type_->getRight() + margin, button_y,
+                     std::max(1, getWidth() - 2 * margin - sync_type_->getRight()), button_height);
+''' + s[b:]
+write(p, s)
+
+# Real JUCE viewport for the existing modulation groups; retain the logical
+# SynthSection registrations, so all DSP parameters and drag sources stay intact.
+p = "src/interface/editor_sections/modulation_interface.h"
+replace(p, "class ModulationInterface  : public SynthSection, public ModulationTabSelector::Listener {",
+        """class ModulationInterface : public SynthSection, public ModulationTabSelector::Listener,
+                            public ScrollBar::Listener {
+  class RackViewport : public Viewport {
+    public:
+      std::function<void(int)> onScroll;
+      void visibleAreaChanged(const Rectangle<int>& area) override {
+        Viewport::visibleAreaChanged(area);
+        if (onScroll) onScroll(area.getY());
+      }
+  };""")
+replace(p, "    void paintBackgroundShadow(Graphics& g) override;",
+        """    void paintBackgroundShadow(Graphics& g) override;
+    void paintChildrenShadows(Graphics& g) override { }
+    void scrollBarMoved(ScrollBar*, double position) override;
+    void rackScrolled(int position);""")
+replace(p, "  private:\n    std::unique_ptr<EnvelopeSection>",
+        """  private:
+    Component rack_;
+    RackViewport rack_viewport_;
+    bool laying_out_ = false;
+    std::unique_ptr<OpenGlScrollBar> rack_scroll_bar_;
+    std::unique_ptr<EnvelopeSection>""")
+p = "src/interface/editor_sections/modulation_interface.cpp"
+replace(p, '#include "synth_gui_interface.h"', '#include "synth_gui_interface.h"\n#include "full_interface.h"')
+replace(p, 'SynthSection("modulation") {',
+        '''SynthSection("modulation") {
+  addAndMakeVisible(rack_viewport_);
+  rack_viewport_.setViewedComponent(&rack_, false);
+  rack_viewport_.setScrollBarsShown(false, false, true, false);
+  rack_viewport_.onScroll = [this](int position) { rackScrolled(position); };''')
+for obj in ("envelopes_[i]", "lfos_[i]", "random_lfos_[i]",
+            "envelope_tab_selector_", "lfo_tab_selector_", "random_tab_selector_"):
+    replace(p, f"addSubSection({obj}.get());",
+            f"addSubSection({obj}.get(), false);\n" + ("    " if "[i]" in obj else "  ") + f"rack_.addAndMakeVisible({obj}.get());")
+replace(p, "  setOpaque(false);",
+        """  rack_scroll_bar_ = std::make_unique<OpenGlScrollBar>();
+  rack_scroll_bar_->setShrinkLeft(true);
+  addAndMakeVisible(rack_scroll_bar_.get());
+  addOpenGlComponent(rack_scroll_bar_->getGlComponent());
+  rack_scroll_bar_->addListener(this);
+  setOpaque(false);""")
+replace(p, "ModulationInterface::~ModulationInterface() { }",
+        """ModulationInterface::~ModulationInterface() {
+  rack_viewport_.onScroll = {};
+  rack_scroll_bar_->removeListener(this);
+  rack_viewport_.setViewedComponent(nullptr, false);
+}
+
+void ModulationInterface::scrollBarMoved(ScrollBar*, double position) {
+  rack_viewport_.setViewPosition(0, (int)position);
+}
+
+void ModulationInterface::rackScrolled(int position) {
+  if (laying_out_ || !rack_scroll_bar_) return;
+  rack_scroll_bar_->setCurrentRange(position, rack_viewport_.getHeight(), dontSendNotification);
+  repaintBackground();
+  if (auto* parent = findParentComponentOfClass<FullInterface>())
+    parent->modulationRackScrolled();
+}""")
+body(p, "void ModulationInterface::paintBackground(Graphics& g)", '''
+  g.fillAll(findColour(Skin::kBackground, true));
+  paintBackgroundShadow(g);
+  g.saveState();
+  g.reduceClipRegion(rack_viewport_.getBounds());
+  auto paintGroup = [&](ModulationTabSelector* tabs, SynthSection* editor) {
+    auto tab_bounds = getLocalArea(tabs, tabs->getLocalBounds());
+    auto editor_bounds = getLocalArea(editor, editor->getLocalBounds());
+    auto body = tab_bounds.getUnion(editor_bounds);
+    paintBody(g, body);
+    paintChildBackground(g, tabs);
+    paintChildBackground(g, editor);
+    g.saveState();
+    g.reduceClipRegion(editor_bounds);
+    paintBorder(g, body);
+    g.restoreState();
+  };
+  for (auto& editor : envelopes_)
+    if (editor->isVisible()) paintGroup(envelope_tab_selector_.get(), editor.get());
+  for (auto& editor : lfos_)
+    if (editor->isVisible()) paintGroup(lfo_tab_selector_.get(), editor.get());
+  for (auto& editor : random_lfos_)
+    if (editor->isVisible()) paintGroup(random_tab_selector_.get(), editor.get());
+  g.restoreState();
+  paintChildBackground(g, keyboard_modulations_top_.get());
+  paintChildBackground(g, keyboard_modulations_bottom_.get());
+''')
+body(p, "void ModulationInterface::paintBackgroundShadow(Graphics& g)", '''
+  g.saveState();
+  g.reduceClipRegion(rack_viewport_.getBounds());
+  auto shadow = [&](Component* child) {
+    paintTabShadow(g, getLocalArea(child, child->getLocalBounds()));
+  };
+  shadow(envelope_tab_selector_.get());
+  shadow(envelopes_[0].get());
+  shadow(lfo_tab_selector_.get());
+  shadow(lfos_[0].get());
+  shadow(random_tab_selector_.get());
+  shadow(random_lfos_[0].get());
+  g.restoreState();
+  paintTabShadow(g, keyboard_modulations_top_->getBounds());
+  paintTabShadow(g, keyboard_modulations_bottom_->getBounds());
+''')
+body(p, "void ModulationInterface::resized()", '''
+  if (getWidth() <= 0 || getHeight() <= 0) return;
+  laying_out_ = true;
+  int padding = std::max(1, (int)getPadding());
+  int notes_height = std::max(32, getHeight() / 10);
+  int notes_y = getHeight() - notes_height;
+  int rack_height = std::max(1, notes_y - padding);
+  int scroll_width = std::max(8, (int)findValue(Skin::kLargePadding));
+  int rack_width = std::max(1, getWidth() - scroll_width);
+  int mod_width = (int)findValue(Skin::kModulationButtonWidth);
+  int knob_height = (int)getKnobSectionHeight();
+  int envelope_height = std::max(2 * knob_height, rack_height * 34 / 100);
+  int lfo_height = std::max(3 * knob_height, rack_height * 43 / 100);
+  int random_height = std::max(2 * knob_height, rack_height * 35 / 100);
+  int lfo_y = envelope_height + padding;
+  int random_y = lfo_y + lfo_height + padding;
+  int content_height = random_y + random_height;
+  int position = rack_viewport_.getViewPositionY();
+
+  rack_viewport_.setBounds(0, 0, rack_width, rack_height);
+  rack_.setSize(rack_width, content_height);
+  envelope_tab_selector_->setBounds(0, 0, mod_width, envelope_height);
+  for (auto& editor : envelopes_)
+    editor->setBounds(mod_width, 0, rack_width - mod_width, envelope_height);
+  lfo_tab_selector_->setBounds(0, lfo_y, mod_width, lfo_height);
+  for (auto& editor : lfos_)
+    editor->setBounds(mod_width, lfo_y, rack_width - mod_width, lfo_height);
+  random_tab_selector_->setBounds(0, random_y, mod_width, random_height);
+  for (auto& editor : random_lfos_)
+    editor->setBounds(mod_width, random_y, rack_width - mod_width, random_height);
+
+  const int half = (getWidth() - padding) / 2;
   keyboard_modulations_top_->setBounds(0, notes_y, half, notes_height);
   keyboard_modulations_bottom_->setBounds(half + padding, notes_y,
-      active_width - half - padding, notes_height);
+      getWidth() - half - padding, notes_height);
+  envelope_tab_selector_->setFontSize(getModFontSize());
+  lfo_tab_selector_->setFontSize(getModFontSize());
+  random_tab_selector_->setFontSize(getModFontSize());
+  keyboard_modulations_top_->setFontSize(getModFontSize());
+  keyboard_modulations_bottom_->setFontSize(getModFontSize());
 
-''' +s[b:]
-write(p,s)
-replace(p,'keyboard_modulations_bottom_->getButton(0)->overrideText("PRESSURE");','keyboard_modulations_bottom_->getButton(0)->overrideText("PRESSURE");\n  keyboard_modulations_bottom_->getButton(3)->overrideText("RAND");')
+  for (auto& editor : envelopes_) editor->setScrollWheelEnabled(false);
+  for (auto& editor : lfos_) editor->setScrollWheelEnabled(false);
+  for (auto& editor : random_lfos_) editor->setScrollWheelEnabled(false);
+
+  rack_scroll_bar_->setBounds(rack_width + 1, 0, scroll_width - 2, rack_height);
+  rack_scroll_bar_->setColor(findColour(Skin::kLightenScreen, true));
+  rack_scroll_bar_->setRangeLimits(0.0, content_height, dontSendNotification);
+  rack_viewport_.setViewPosition(0, position);
+  rack_scroll_bar_->setCurrentRange(rack_viewport_.getViewPositionY(), rack_height, dontSendNotification);
+  laying_out_ = false;
+  SynthSection::resized();
+''')
+# Repaint the complete clipped rack when any child asks for a background update.
+p = "src/interface/editor_sections/full_interface.h"
+replace(p, "    void modulationsScrolled() override;",
+        "    void modulationsScrolled() override;\n    void modulationRackScrolled();")
+p = "src/interface/editor_sections/full_interface.cpp"
+replace(p, "  if (effects_interface_ != nullptr && effects_interface_->isParentOf(child))",
+        """  if (modulation_interface_ && modulation_interface_->isParentOf(child))
+    child = modulation_interface_.get();
+
+  if (effects_interface_ != nullptr && effects_interface_->isParentOf(child))""")
+replace(p, """void FullInterface::repaintOpenGlBackground(OpenGlComponent* component) {
+  if (!background_image_.isValid())""",
+        """void FullInterface::repaintOpenGlBackground(OpenGlComponent* component) {
+  if (modulation_interface_ && modulation_interface_->isParentOf(component)) {
+    repaintChildBackground(modulation_interface_.get());
+    return;
+  }
+  if (!background_image_.isValid())""")
+replace(p, "void FullInterface::modulationsScrolled() {",
+        """void FullInterface::modulationRackScrolled() {
+  ScopedLock lock(open_gl_critical_section_);
+  if (modulation_manager_)
+    modulation_manager_->rackScrolled();
+  open_gl_context_.triggerRepaint();
+}
+
+void FullInterface::modulationsScrolled() {""")
+
+# Source-level overlays live in the global modulation manager rather than in
+# the JUCE viewport. Clip meter dots and hide partially clipped amount knobs.
+p = "src/interface/editor_sections/modulation_manager.h"
+replace(p, "    void setVisibleMeterBounds();",
+        "    void setVisibleMeterBounds();\n    void rackScrolled();")
+p = "src/interface/editor_sections/modulation_manager.cpp"
+replace(p, "  bool showingInParents(Component* component) {",
+        """  bool fullyVisibleInViewport(Component* component) {
+    if (auto* viewport = component->findParentComponentOfClass<Viewport>())
+      return viewport->getLocalBounds().contains(viewport->getLocalArea(component, component->getLocalBounds()));
+    return true;
+  }
+
+  bool showingInParents(Component* component) {""")
+replace(p, "    slider->setVisible(showingInParents(modulation_button));",
+        "    slider->setVisible(showingInParents(modulation_button) && fullyVisibleInViewport(modulation_button));")
+replace(p, "  expand_button->setVisible(showingInParents(modulation_button));",
+        "  expand_button->setVisible(showingInParents(modulation_button) && fullyVisibleInViewport(modulation_button));")
+replace(p, "    bool active = button->isActiveModulation() || button->hasAnyModulation();",
+        """    if (auto* viewport = button->findParentComponentOfClass<Viewport>()) {
+      auto clip = getLocalArea(viewport, viewport->getLocalBounds());
+      float clip_top = 1.0f - 2.0f * clip.getY() / height;
+      float clip_bottom = 1.0f - 2.0f * clip.getBottom() / height;
+      top = std::max(top, clip_bottom);
+      bottom = std::min(bottom, clip_top);
+    }
+    bool active = button->isActiveModulation() || button->hasAnyModulation();""")
+replace(p, "if (w <= 0.0f || mod_readout.second->isClearValue(readout_value)",
+        "if (w <= 0.0f || bottom <= top || mod_readout.second->isClearValue(readout_value)")
+replace(p, "  if (component) {\n    current_modulator_quad_.setTargetComponent(component);",
+        "  if (component && fullyVisibleInViewport(component)) {\n    current_modulator_quad_.setTargetComponent(component);")
+replace(p, "void ModulationManager::setVisibleMeterBounds() {",
+        """void ModulationManager::rackScrolled() {
+  hideModulationAmountCallout();
+  hideModulationAmountOverlay();
+  setVisibleMeterBounds();
+  positionModulationAmountSliders();
+}
+
+void ModulationManager::setVisibleMeterBounds() {""")
+# Ensure fully clipped GL components cannot inherit an earlier scissor rectangle.
+p = "src/interface/editor_components/open_gl_component.cpp"
+replace(p, """  if (visible_bounds.getWidth() <= 0 || visible_bounds.getHeight() <= 0)
+    return false;""",
+        """  if (visible_bounds.getWidth() <= 0 || visible_bounds.getHeight() <= 0) {
+    glScissor(0, 0, 0, 0);
+    return false;
+  }""")
+replace(p, """              gl_scale * visible_bounds.getWidth(), gl_scale * visible_bounds.getHeight());
+  }
+}""",
+        """              gl_scale * visible_bounds.getWidth(), gl_scale * visible_bounds.getHeight());
+  }
+  else
+    glScissor(0, 0, 0, 0);
+}""")
+
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

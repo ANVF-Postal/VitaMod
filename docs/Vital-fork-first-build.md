@@ -17,10 +17,12 @@ original logo resources and a neutral charcoal VitaMod skin with purple, turquoi
 copyright notices and licenses are retained.
 
 The note-related modulation sources are now laid out as a single eight-source
-row below a full-width RAND editor. This build retains the fixed upstream
-module counts, original tab-selection behavior, and stock audio routing
-architecture. Independent scrolling and dynamic module counts are next steps,
-not part of this baseline. Standalone and VST3 compile in parallel. The VST3 target uses a distinct plugin identity, not Vital’s. CLAP is deferred because the bundled JUCE version predates CLAP integration.
+row fixed below a scrollable ENV/LFO/RAND rack. The native modulation meters
+are wider and RAND has a larger waveform over Mode, Tempo, Sync and Stereo.
+The rack uses an actual viewport and vertical scrollbar; the eight note sources
+stay outside it. This build retains the fixed upstream module counts, original
+tab-selection behavior, and stock audio routing architecture. Independent
+oscillator/filter scrolling and expandable module counts remain next steps. Standalone and VST3 compile in parallel. The VST3 target uses a distinct plugin identity, not Vital’s. CLAP is deferred because the bundled JUCE version predates CLAP integration.
 
 ## Test on Windows
 
@@ -30,7 +32,11 @@ MSVC runtime. Launch with audio output set low first. Confirm the instrument
 opens without account/update prompts, notes sound on the keyboard, waveform
 selection/warp and filters operate, envelopes/LFOs/RAND display properly, the
 eight note sources appear in the expected order, and a locally saved preset
-reloads. Verify the UI also opens offline. Report OS, driver, audio device and
+reloads. Scroll the modulation rack with the wheel/scrollbar and verify that
+meters, knobs and waveform graphics clip at its edges, never cover the fixed
+note row, and real modulation drag/drop works after scrolling. Test RAND 1/2,
+all random modes, free/tempo/keytrack controls, Sync and Stereo. Verify scroll
+behavior at different UI sizes and with modulation connections active. Verify the UI also opens offline. Report OS, driver, audio device and
 any errors/screenshots.
 
 For the **VitaMod-Fork-VST3-Windows-x64** artifact, extract the archive and
