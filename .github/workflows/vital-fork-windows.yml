@@ -1,0 +1,59 @@
+name: VitaMod fork offline standalone
+on:
+  push:
+    branches: [vital-base-experiment]
+    paths:
+      - 'tools/prepare-vitafork.py'
+      - '.github/workflows/vital-fork-windows.yml'
+      - 'vital-fork/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  standalone:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Prepare offline standalone sources
+        shell: pwsh
+        run: |
+          python tools/prepare-vitafork.py vital-fork fork-build-source
+          if ($LASTEXITCODE -ne 0) { throw "Offline source preparation failed" }
+          python -c "import shutil; shutil.make_archive('VitaMod-Fork-corresponding-source','zip','fork-build-source')"
+          if ($LASTEXITCODE -ne 0) { throw "Source archive failed" }
+      - name: Compile Windows standalone
+        shell: pwsh
+        run: |
+          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
+          if (!$msbuild) { throw "MSBuild not found" }
+          & $msbuild fork-build-source/standalone/builds/vs19/Vial.sln /m:2 /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /verbosity:minimal
+          if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
+      - name: Check executable identity and version
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path fork-build-source/standalone/builds/vs19/x64/Release/App/VitaMod.exe
+          $p = Start-Process -FilePath $exe -ArgumentList '--version' -PassThru -RedirectStandardOutput version.txt -RedirectStandardError version-error.txt
+          if (!$p.WaitForExit(30000)) { $p.Kill(); throw "Version smoke test timed out" }
+          if ($p.ExitCode -ne 0) { throw "Version smoke test failed" }
+          Get-Content version.txt
+          if (!(Select-String -Path version.txt -Pattern 'VitaMod Fork' -Quiet)) { throw "Unexpected application identity" }
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item $exe dist/
+          Copy-Item fork-build-source/LICENSE dist/
+          Copy-Item fork-build-source/VITAMOD-BUILD.txt dist/
+          Copy-Item docs/Vital-fork-first-build.md dist/README.md
+          git rev-parse HEAD | Set-Content dist/SOURCE-COMMIT.txt
+          Get-FileHash dist/VitaMod.exe -Algorithm SHA256 | Format-List | Out-File dist/SHA256.txt
+      - name: Upload exact corresponding source
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: VitaMod-Fork-corresponding-source
+          path: VitaMod-Fork-corresponding-source.zip
+          if-no-files-found: error
+      - name: Upload Windows test build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: VitaMod-Fork-Windows-x64
+          path: dist/
+          if-no-files-found: error
