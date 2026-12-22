@@ -1859,6 +1859,246 @@ namespace vital {
 }
 """)
 
+# Dynamic engine stage 2: a persistent processor port adapter holds a prepared
+# reusable core. Audio-thread attachment/detachment only moves ownership.
+# Eight immutable host identities; older parameter indexes remain unchanged.
+p = "src/common/synth_constants.h"
+replace(p, "constexpr int kNumOscillators = 4;", "constexpr int kNumOscillators = 8;")
+p = "src/common/synth_parameters.cpp"
+replace(p, """    for (int osc = 3; osc < kNumOscillators; ++osc)
+      addParameterGroup(osc_parameter_list, num_osc_parameters, osc, kOscIdPrefix,
+                        kOscNamePrefix, kRackParameterVersion);""", """    addParameterGroup(osc_parameter_list, num_osc_parameters, 3, kOscIdPrefix,
+                      kOscNamePrefix, kRackParameterVersion);
+    constexpr int kDynamicRackVersion = 0x010200;
+    for (int osc = 4; osc < kNumOscillators; ++osc)
+      addParameterGroup(osc_parameter_list, num_osc_parameters, osc, kOscIdPrefix,
+                        kOscNamePrefix, kDynamicRackVersion);""")
+replace(p, """    for (int osc = 0; osc < kNumOscillators; ++osc)
+      addParameterGroup(rack_presence, 1, osc, kOscIdPrefix, kOscNamePrefix);""", """    for (int osc = 0; osc < 4; ++osc)
+      addParameterGroup(rack_presence, 1, osc, kOscIdPrefix, kOscNamePrefix);
+    for (int osc = 4; osc < kNumOscillators; ++osc)
+      addParameterGroup(rack_presence, 1, osc, kOscIdPrefix, kOscNamePrefix, kDynamicRackVersion);""")
+replace(p, '    details_lookup_["osc_4_destination"].default_value = 3.0f;', '''    details_lookup_["osc_4_destination"].default_value = 3.0f;
+    for (int osc = 5; osc <= kNumOscillators; ++osc) {
+      std::string prefix = "osc_" + std::to_string(osc);
+      details_lookup_[prefix + "_rack_present"].default_value = 0.0f;
+      details_lookup_[prefix + "_on"].default_value = 1.0f;
+      details_lookup_[prefix + "_destination"].default_value = 3.0f;
+    }''')
+p = "src/synthesis/modules/dynamic_oscillator_processor.h"
+write(p, """// VitaMod contributors. GPL-3.0-or-later.
+#pragma once
+#include "synth_oscillator.h"
+#include <atomic>
+#include <memory>
+
+namespace vital {
+  // The immutable router port object survives rack edits and voice cloning.
+  // The prepared SynthOscillator has independent per-voice DSP state, and is
+  // attached only when the runtime rack needs it. Parking is recycling, not
+  // deletion; neither attachment nor detachment allocates or frees memory.
+  class DynamicOscillatorProcessor : public Processor {
+    struct Lifetime {
+      std::atomic<unsigned> attaches{0};
+      std::atomic<unsigned> detaches{0};
+    };
+    std::shared_ptr<Lifetime> lifetime_;
+    std::unique_ptr<SynthOscillator> prepared_;
+    std::unique_ptr<SynthOscillator> active_;
+    bool recycled_ = false;
+
+    SynthOscillator* core() const { return active_ ? active_.get() : prepared_.get(); }
+
+    public:
+      explicit DynamicOscillatorProcessor(Wavetable* table) :
+          Processor(SynthOscillator::kNumInputs, SynthOscillator::kNumOutputs),
+          lifetime_(std::make_shared<Lifetime>()), prepared_(std::make_unique<SynthOscillator>(table)) { }
+
+      DynamicOscillatorProcessor(const DynamicOscillatorProcessor& other) :
+          Processor(other), lifetime_(other.lifetime_),
+          prepared_(static_cast<SynthOscillator*>(other.core()->clone())) { }
+
+      Processor* clone() const override { return new DynamicOscillatorProcessor(*this); }
+
+      void bindPorts() {
+        for (int i = 0; i < numInputs(); ++i) core()->useInput(input(i), i);
+        for (int i = 0; i < numOutputs(); ++i) core()->useOutput(output(i), i);
+      }
+
+      void init() override {
+        Processor::init();
+        core()->init();
+      }
+
+      void setSampleRate(int rate) override {
+        Processor::setSampleRate(rate);
+        core()->setSampleRate(rate);
+      }
+      void setOversampleAmount(int amount) override {
+        Processor::setOversampleAmount(amount);
+        core()->setOversampleAmount(amount);
+      }
+      void reset(poly_mask mask) override { core()->reset(mask); }
+      void setFirstOscillatorOutput(Output* output) { core()->setFirstOscillatorOutput(output); }
+      void setSecondOscillatorOutput(Output* output) { core()->setSecondOscillatorOutput(output); }
+      void setSampleOutput(Output* output) { core()->setSampleOutput(output); }
+
+      void process(int samples) override {
+        if (!active_) {
+          active_ = std::move(prepared_);
+          lifetime_->attaches.fetch_add(1, std::memory_order_relaxed);
+          if (recycled_) active_->reset(constants::kFullMask, 0);
+          recycled_ = false;
+        }
+        active_->process(samples);
+      }
+
+      void detach() {
+        if (!active_) return;
+        prepared_ = std::move(active_);
+        recycled_ = true;
+        lifetime_->detaches.fetch_add(1, std::memory_order_relaxed);
+      }
+
+      unsigned attachCount() const { return lifetime_->attaches.load(std::memory_order_relaxed); }
+      unsigned detachCount() const { return lifetime_->detaches.load(std::memory_order_relaxed); }
+  };
+}
+""")
+p = "src/synthesis/modules/oscillator_module.h"
+replace(p, '#include "synth_oscillator.h"', '#include "synth_oscillator.h"\n#include "dynamic_oscillator_processor.h"')
+replace(p, "force_inline SynthOscillator* oscillator()", "force_inline DynamicOscillatorProcessor* oscillator()")
+replace(p, "      SynthOscillator* oscillator_;", "      DynamicOscillatorProcessor* oscillator_;")
+p = "src/synthesis/modules/oscillator_module.cpp"
+replace(p, "    oscillator_ = new SynthOscillator(wavetable_.get());", "    oscillator_ = new DynamicOscillatorProcessor(wavetable_.get());")
+replace(p, "    addProcessor(oscillator_);", "    oscillator_->bindPorts();\n    addProcessor(oscillator_);")
+replace(p, "  void OscillatorModule::silence() {", """  void OscillatorModule::silence() {
+    // Only removal detaches a core; bypass and graph-cycle suppression retain
+    // the phase and resources of a still-present instance.
+    if (rack_present_ && rack_present_->value() <= 0.5f)
+      static_cast<DynamicOscillatorProcessor*>(getLocalProcessor(oscillator_))->detach();""")
+# Read-only lifecycle counters shared by the per-voice adapters.
+p = "src/synthesis/modules/producers_module.h"
+replace(p, "      Sample* getSample()", """      unsigned oscillatorAttachCount(int index) { return oscillators_[index]->oscillator()->attachCount(); }
+      unsigned oscillatorDetachCount(int index) { return oscillators_[index]->oscillator()->detachCount(); }
+      Sample* getSample()""")
+p = "src/synthesis/modules/synth_voice_handler.h"
+replace(p, "      Sample* getSample()", """      unsigned oscillatorAttachCount(int index) { return producers_->oscillatorAttachCount(index); }
+      unsigned oscillatorDetachCount(int index) { return producers_->oscillatorDetachCount(index); }
+      Sample* getSample()""")
+p = "src/synthesis/synth_engine/sound_engine.h"
+replace(p, "      Wavetable* getWavetable(int index);", """      Wavetable* getWavetable(int index);
+      unsigned oscillatorAttachCount(int index);
+      unsigned oscillatorDetachCount(int index);""")
+p = "src/synthesis/synth_engine/sound_engine.cpp"
+replace(p, "  Wavetable* SoundEngine::getWavetable(int index) {", """  unsigned SoundEngine::oscillatorAttachCount(int index) {
+    return voice_handler_->oscillatorAttachCount(index);
+  }
+  unsigned SoundEngine::oscillatorDetachCount(int index) {
+    return voice_handler_->oscillatorDetachCount(index);
+  }
+
+  Wavetable* SoundEngine::getWavetable(int index) {""")
+
+# All eight real filter inputs, with a compact 4-column, two-row button grid.
+p = "src/interface/editor_sections/filter_section.h"
+replace(p, "    std::unique_ptr<OpenGlToggleButton> osc4_input_;", """    std::unique_ptr<OpenGlToggleButton> osc4_input_;
+    std::unique_ptr<OpenGlToggleButton> extra_osc_inputs_[vital::kNumOscillators - 4];""")
+p = "src/interface/editor_sections/filter_section.cpp"
+replace(p, "  osc4_input_->setLookAndFeel(TextLookAndFeel::instance());", """  osc4_input_->setLookAndFeel(TextLookAndFeel::instance());
+  for (int i = 4; i < vital::kNumOscillators; ++i) {
+    auto& button = extra_osc_inputs_[i - 4];
+    String name = "OSC" + String(i + 1);
+    button = std::make_unique<OpenGlToggleButton>(name);
+    addAndMakeVisible(button.get());
+    addOpenGlComponent(button->getGlComponent());
+    button->addListener(this);
+    button->setText(name);
+    button->setLookAndFeel(TextLookAndFeel::instance());
+  }""")
+replace(p, """  osc1_input_->setBounds(widget_margin, osc_y, input_width, input_height);
+  osc2_input_->setBounds(inputs_width - widget_margin - input_width, osc_y, input_width, input_height);
+
+  int other_y = knob_y + (knob_section_height - input_height) / 2.0f;
+  osc3_input_->setBounds(widget_margin, other_y, input_width, input_height);
+  osc4_input_->setBounds(inputs_width - widget_margin - input_width, other_y, input_width, input_height);""", """  OpenGlToggleButton* first_inputs[] = {osc1_input_.get(), osc2_input_.get(), osc3_input_.get(), osc4_input_.get()};
+  int grid_width = std::max(1, (inputs_width - 2 * widget_margin) / 4);
+  int other_y = knob_y + (knob_section_height - input_height) / 2.0f;
+  for (int i = 0; i < vital::kNumOscillators; ++i) {
+    auto* button = i < 4 ? first_inputs[i] : extra_osc_inputs_[i - 4].get();
+    button->setBounds(widget_margin + (i % 4) * grid_width, i < 4 ? osc_y : other_y,
+                      std::max(1, grid_width - internal_margin), input_height);
+  }""")
+replace(p, "void FilterSection::buttonClicked(Button* clicked_button) {", """void FilterSection::buttonClicked(Button* clicked_button) {
+  for (int i = 4; i < vital::kNumOscillators; ++i) {
+    if (clicked_button == extra_osc_inputs_[i - 4].get()) {
+      for (Listener* listener : listeners_)
+        listener->oscInputToggled(this, i, clicked_button->getToggleState());
+      return;
+    }
+  }""")
+replace(p, "    osc4_input_->setToggleState(input, dontSendNotification);", """    osc4_input_->setToggleState(input, dontSendNotification);
+  else if (oscillator_index >= 4 && oscillator_index < vital::kNumOscillators)
+    extra_osc_inputs_[oscillator_index - 4]->setToggleState(input, dontSendNotification);""")
+p = "src/interface/editor_sections/modulation_matrix.cpp"
+replace(p, '    { "osc_4_", "Oscillator 4", true },', '    { "osc_4_", "Oscillator 4", true },\n' +
+        '\n'.join(f'    {{ "osc_{i}_", "Oscillator {i}", true }},' for i in range(5, 9)))
+# One general add action picks the next unused identity, occupancy toggles
+# remain registered for host automation. Removal actions stay in footer.
+p = "src/interface/editor_sections/synthesis_interface.h"
+replace(p, "    std::unique_ptr<OpenGlToggleButton> oscillator_presence_[vital::kNumOscillators];",
+        "    std::unique_ptr<OpenGlToggleButton> oscillator_presence_[vital::kNumOscillators];\n    std::unique_ptr<OpenGlToggleButton> add_oscillator_;")
+p = "src/interface/editor_sections/synthesis_interface.cpp"
+replace(p, """  for (int i = 0; i < 2; ++i) {
+    filter_presence_[i] =""", """  add_oscillator_ = std::make_unique<OpenGlToggleButton>("Add Oscillator");
+  add_oscillator_->setLookAndFeel(TextLookAndFeel::instance());
+  add_oscillator_->setText("+ OSC");
+  add_oscillator_->setClickingTogglesState(false);
+  generator_content_.addAndMakeVisible(add_oscillator_.get());
+  addOpenGlComponent(add_oscillator_->getGlComponent());
+  add_oscillator_->onClick = [this] {
+    for (int i = 0; i < vital::kNumOscillators; ++i) {
+      if (!oscillator_presence_[i]->getToggleState()) {
+        oscillator_presence_[i]->setToggleState(true, sendNotificationSync);
+        generator_viewport_.setViewPosition(0, oscillators_[i]->getY());
+        rackScrolled();
+        return;
+      }
+    }
+  };
+  for (int i = 0; i < 2; ++i) {
+    filter_presence_[i] =""")
+replace(p, "  int button_width = generator_width / vital::kNumOscillators;", "  int button_width = std::max(1, generator_width / 4);")
+replace(p, '''    presence->setText(String(present ? "- OSC " : "+ OSC ") + String(i + 1));''', '''    presence->setText("- OSC " + String(i + 1));
+    presence->setVisible(present);
+    presence->getGlComponent()->setVisible(present);''')
+replace(p, """  int action_x = 0;
+  for (bool occupied : {true, false}) {
+    for (int i = 0; i < vital::kNumOscillators; ++i) {
+      auto* presence = oscillator_presence_[i].get();
+      if (presence->getToggleState() == occupied) {
+        presence->setBounds(action_x, y, std::max(1, button_width - padding), heading);
+        action_x += button_width;
+      }
+    }
+  }
+  y += heading + padding;""", """  int actions = 0;
+  for (int i = 0; i < vital::kNumOscillators; ++i) {
+    auto* presence = oscillator_presence_[i].get();
+    if (!presence->getToggleState()) continue;
+    presence->setBounds((actions % 4) * button_width, y + (actions / 4) * (heading + padding),
+                        std::max(1, button_width - padding), heading);
+    ++actions;
+  }
+  bool available = actions < vital::kNumOscillators;
+  add_oscillator_->setEnabled(available);
+  add_oscillator_->setText(available ? "+ OSC" : "OSC FULL");
+  add_oscillator_->setBounds((actions % 4) * button_width, y + (actions / 4) * (heading + padding),
+                            std::max(1, button_width - padding), heading);
+  ++actions;
+  y += ((actions + 3) / 4) * (heading + padding);""")
+
+
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
 p = "src/standalone/main.cpp"
@@ -1916,10 +2156,60 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
           settings.erase("osc_4_rack_present");
           settings.erase("osc_4_on");
           settings.erase("filter_1_rack_present");
-          if (settings["wavetables"].size() == 4) settings["wavetables"].erase(3);
+          while (settings["wavetables"].size() > 3) settings["wavetables"].erase(settings["wavetables"].size() - 1);
           bool legacy_loaded = synth.loadFromJson(legacy);
           ok = ok && legacy_loaded && controls["osc_4_rack_present"]->value() < 0.5f &&
                controls["filter_1_rack_present"]->value() > 0.5f;
+          // Previous 1.1.0 patches contain four wavetable slots; extra
+          // module parameters must default absent rather than inherit state.
+          auto four_slot = state;
+          four_slot["synth_version"] = "1.1.0";
+          auto& four_settings = four_slot["settings"];
+          while (four_settings["wavetables"].size() > 4)
+            four_settings["wavetables"].erase(four_settings["wavetables"].size() - 1);
+          for (int i = 5; i <= vital::kNumOscillators; ++i) {
+            std::string prefix = "osc_" + std::to_string(i) + "_";
+            for (auto it = four_settings.begin(); it != four_settings.end();) {
+              if (it.key().compare(0, prefix.size(), prefix) == 0) it = four_settings.erase(it);
+              else ++it;
+            }
+            controls[prefix + "rack_present"]->set(1.0f);
+          }
+          bool four_loaded = synth.loadFromJson(four_slot);
+          ok = ok && four_loaded && controls["osc_4_rack_present"]->value() > 0.5f;
+          for (int i = 5; i <= vital::kNumOscillators; ++i)
+            ok = ok && controls["osc_" + std::to_string(i) + "_rack_present"]->value() < 0.5f;
+          synth.loadInitPreset();
+          controls["sample_on"]->set(0.0f);
+          for (int i = 1; i <= vital::kNumOscillators; ++i)
+            controls["osc_" + std::to_string(i) + "_on"]->set(0.0f);
+          // Test every newly available physical slot independently.
+          for (int i = 5; i <= vital::kNumOscillators; ++i) {
+            std::string prefix = "osc_" + std::to_string(i);
+            controls[prefix + "_on"]->set(1.0f);
+            controls[prefix + "_rack_present"]->set(1.0f);
+            controls[prefix + "_destination"]->set((float)vital::constants::kEffects);
+            float added = renderPeak();
+            controls[prefix + "_rack_present"]->set(0.0f);
+            float removed = renderPeak();
+            ok = ok && added > 0.05f && removed >= 0.0f && removed < 0.001f;
+            std::cout << "OSC" << i << " peak: " << added << ", removed: " << removed << newLine;
+            controls[prefix + "_on"]->set(0.0f);
+          }
+          for (int i = 1; i <= vital::kNumOscillators; ++i) {
+            std::string prefix = "osc_" + std::to_string(i);
+            controls[prefix + "_on"]->set(1.0f);
+            controls[prefix + "_rack_present"]->set(1.0f);
+            controls[prefix + "_destination"]->set((float)vital::constants::kEffects);
+            controls[prefix + "_level"]->set(0.2f);
+          }
+          float eight_peak = renderPeak();
+          auto eight_state = synth.saveToJson();
+          controls["osc_8_rack_present"]->set(0.0f);
+          bool eight_restored = synth.loadFromJson(eight_state);
+          ok = ok && eight_peak > 0.05f && eight_restored &&
+               controls["osc_8_rack_present"]->value() > 0.5f && renderPeak() > 0.05f;
+          std::cout << "Eight-core mix/state: " << eight_peak << ", restored: " << eight_restored << newLine;
           // Real audio: independent sources, a mutual FM dependency,
           // cycle recovery, and removal of a modulation source.
           synth.loadInitPreset();
@@ -1964,10 +2254,16 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
             return peak;
           };
           float live_before = livePeak();
+          unsigned attaches = engine->oscillatorAttachCount(0);
+          unsigned detaches = engine->oscillatorDetachCount(0);
           controls["osc_1_rack_present"]->set(0.0f);
           float live_removed = livePeak();
           controls["osc_1_rack_present"]->set(1.0f);
           float live_restored = livePeak();
+          bool lifecycle = engine->oscillatorAttachCount(0) > attaches &&
+                           engine->oscillatorDetachCount(0) > detaches;
+          ok = ok && lifecycle;
+          std::cout << "Runtime core detach/reattach: " << (lifecycle ? "passed" : "failed") << newLine;
           engine->allSoundsOff();
           ok = ok && live_before > 0.0001f && live_removed >= 0.0f &&
                live_removed < 0.001f && live_restored > 0.0001f;
@@ -1993,7 +2289,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.1.0").replace("0x10006", "0x10100").replace("1,0,6,0", "1,1,0,0"))
+    write(p, s.replace("1.0.6", "1.2.0").replace("0x10006", "0x10200").replace("1,0,6,0", "1,2,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:
