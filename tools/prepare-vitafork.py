@@ -486,6 +486,596 @@ replace(p, """              gl_scale * visible_bounds.getWidth(), gl_scale * vis
     glScissor(0, 0, 0, 0);
 }""")
 
+# Expandable racks, milestone 1: use a bounded pool of real modules, with
+# persistent occupancy parameters distinct from the pre-existing power switches.
+# New host params are appended after the original list by version ordering.
+p = "src/common/synth_constants.h"
+replace(p, "constexpr int kNumOscillators = 3;", "constexpr int kNumOscillators = 4;")
+p = "src/common/synth_parameters.cpp"
+replace(p, "    for (int osc = kNumOscillatorsOld; osc < kNumOscillators; ++osc) {\n"
+           "      addParameterGroup(osc_parameter_list, num_osc_parameters, osc, kOscIdPrefix,\n"
+           "                        kOscNamePrefix, kNewOscillatorVersion);\n    }",
+        """    for (int osc = kNumOscillatorsOld; osc < 3; ++osc) {
+      addParameterGroup(osc_parameter_list, num_osc_parameters, osc, kOscIdPrefix,
+                        kOscNamePrefix, kNewOscillatorVersion);
+    }
+    constexpr int kRackParameterVersion = 0x010100;
+    for (int osc = 3; osc < kNumOscillators; ++osc)
+      addParameterGroup(osc_parameter_list, num_osc_parameters, osc, kOscIdPrefix,
+                        kOscNamePrefix, kRackParameterVersion);
+
+    static const ValueDetails rack_presence[] = {
+      { "rack_present", kRackParameterVersion, 0.0, 1.0, 1.0, 0.0, 1.0,
+        ValueDetails::kIndexed, false, "", "In Rack", strings::kOffOnNames }
+    };
+    for (int osc = 0; osc < kNumOscillators; ++osc)
+      addParameterGroup(rack_presence, 1, osc, kOscIdPrefix, kOscNamePrefix);
+    for (int filter = 0; filter < kNumFilters; ++filter)
+      addParameterGroup(rack_presence, 1, filter, kFilterIdPrefix, kFilterNamePrefix);""")
+replace(p, '    details_lookup_["osc_3_destination"].default_value = 3.0f;',
+        '''    details_lookup_["osc_3_destination"].default_value = 3.0f;
+    details_lookup_["osc_4_rack_present"].default_value = 0.0f;
+    details_lookup_["osc_4_on"].default_value = 1.0f;
+    details_lookup_["osc_4_destination"].default_value = 3.0f;''')
+p = "src/synthesis/modules/oscillator_module.h"
+replace(p, "      Value* on_;", "      Value* on_;\n      Value* rack_present_ = nullptr;")
+replace(p, "        int val = distortion_type_->value();",
+        """        // An absent slot cannot participate in FM/RM dependency cycles.
+        if (rack_present_ && !rack_present_->value())
+          return SynthOscillator::kNone;
+        int val = distortion_type_->value();""")
+p = "src/synthesis/modules/oscillator_module.cpp"
+replace(p, '    on_ = createBaseControl(prefix_ + "_on");',
+        '    on_ = createBaseControl(prefix_ + "_on");\n    rack_present_ = createBaseControl(prefix_ + "_rack_present");')
+replace(p, "    bool on = on_->value();", "    bool on = on_->value() && rack_present_->value();")
+replace(p, "    else if (*was_on_) {", "    else {")
+# Voice filter removal has the same bypass/routing behavior as its power
+# switch, but the previously saved bypass state is retained on re-add.
+p = "src/synthesis/modules/filter_module.h"
+replace(p, "      const Value* getOnValue() { return on_; }",
+        """      const Value* getOnValue() { return on_; }
+      const Value* getRackPresentValue() const { return rack_present_; }
+      bool isOn() const {
+        return (on_ == nullptr || on_->value() > 0.5f) &&
+               (rack_present_ == nullptr || rack_present_->value() > 0.5f);
+      }""")
+replace(p, "      Value* on_;", "      Value* on_;\n      Value* rack_present_ = nullptr;")
+p = "src/synthesis/modules/filter_module.cpp"
+replace(p, '      on_ = createBaseControl(prefix_ + "_on");',
+        '''      on_ = createBaseControl(prefix_ + "_on");
+    if (prefix_ == "filter_1" || prefix_ == "filter_2")
+      rack_present_ = createBaseControl(prefix_ + "_rack_present");''')
+replace(p, "    bool on = on_ == nullptr || on_->value() > 0.5f;", "    bool on = isOn();")
+p = "src/synthesis/modules/filters_module.h"
+replace(p, "      const Value* getFilter2OnValue() const { return filter_2_->getOnValue(); }",
+        """      const Value* getFilter2OnValue() const { return filter_2_->getOnValue(); }
+      const Value* getFilter1RackPresent() const { return filter_1_->getRackPresentValue(); }
+      const Value* getFilter2RackPresent() const { return filter_2_->getRackPresentValue(); }""")
+p = "src/synthesis/modules/filters_module.cpp"
+replace(p, "filter_1_->getOnValue()->value()", "filter_1_->isOn()")
+replace(p, "filter_2_->getOnValue()->value()", "filter_2_->isOn()")
+p = "src/synthesis/modules/producers_module.h"
+replace(p, "      void setFilter2On(const Value* on) { filter2_on_ = on; }",
+        """      void setFilter2On(const Value* on) { filter2_on_ = on; }
+      void setFilter1RackPresent(const Value* present) { filter1_present_ = present; }
+      void setFilter2RackPresent(const Value* present) { filter2_present_ = present; }""")
+replace(p, "bool isFilter1On() { return filter1_on_ == nullptr || filter1_on_->value() != 0.0f; }",
+        "bool isFilter1On() { return (filter1_on_ == nullptr || filter1_on_->value() != 0.0f) && (filter1_present_ == nullptr || filter1_present_->value() > 0.5f); }")
+replace(p, "bool isFilter2On() { return filter2_on_ == nullptr || filter2_on_->value() != 0.0f; }",
+        "bool isFilter2On() { return (filter2_on_ == nullptr || filter2_on_->value() != 0.0f) && (filter2_present_ == nullptr || filter2_present_->value() > 0.5f); }")
+replace(p, "      const Value* filter2_on_;", "      const Value* filter2_on_;\n      const Value* filter1_present_ = nullptr;\n      const Value* filter2_present_ = nullptr;")
+p = "src/synthesis/modules/synth_voice_handler.cpp"
+replace(p, "    producers_->setFilter2On(filters_module_->getFilter2OnValue());",
+        """    producers_->setFilter2On(filters_module_->getFilter2OnValue());
+    producers_->setFilter1RackPresent(filters_module_->getFilter1RackPresent());
+    producers_->setFilter2RackPresent(filters_module_->getFilter2RackPresent());""")
+# Bounds-check and initialize missing wavetable slots when loading earlier states.
+p = "src/common/load_save.cpp"
+replace(p, "  for (const json& wavetable : wavetables) {\n    WavetableCreator* wavetable_creator",
+        "  for (const json& wavetable : wavetables) {\n    if (i >= vital::kNumOscillators) break;\n    WavetableCreator* wavetable_creator")
+replace(p, """    wavetable_creator->render();
+    i++;
+  }
+}
+
+void LoadSave::loadLfos""",
+        """    wavetable_creator->render();
+    i++;
+  }
+  for (; i < vital::kNumOscillators; ++i)
+    synth->getWavetableCreator(i)->init();
+}
+
+void LoadSave::loadLfos""")
+# Add actual OSC4 input toggles to both existing voice filters.
+p = "src/interface/editor_sections/filter_section.h"
+replace(p, "    std::unique_ptr<OpenGlToggleButton> osc3_input_;", "    std::unique_ptr<OpenGlToggleButton> osc3_input_;\n    std::unique_ptr<OpenGlToggleButton> osc4_input_;")
+p = "src/interface/editor_sections/filter_section.cpp"
+replace(p, "  osc3_input_->setLookAndFeel(TextLookAndFeel::instance());",
+        """  osc3_input_->setLookAndFeel(TextLookAndFeel::instance());
+  osc4_input_ = std::make_unique<OpenGlToggleButton>("OSC4");
+  addAndMakeVisible(osc4_input_.get());
+  addOpenGlComponent(osc4_input_->getGlComponent());
+  osc4_input_->addListener(this);
+  osc4_input_->setText("OSC4");
+  osc4_input_->setLookAndFeel(TextLookAndFeel::instance());""")
+replace(p, "  sample_input_->setBounds(inputs_width - widget_margin - input_width, other_y, input_width, input_height);",
+        "  osc4_input_->setBounds(inputs_width - widget_margin - input_width, other_y, input_width, input_height);")
+replace(p, "  int filter_x = (inputs_width - input_width) / 2;\n  int filter_y = getHeight() - input_height - widget_margin;\n  filter_input_->setBounds(filter_x, filter_y, input_width, input_height);",
+        """  int filter_y = getHeight() - input_height - widget_margin;
+  sample_input_->setBounds(widget_margin, filter_y, input_width, input_height);
+  filter_input_->setBounds(inputs_width - widget_margin - input_width, filter_y, input_width, input_height);""")
+replace(p, "  else if (clicked_button == sample_input_.get()) {",
+        """  else if (clicked_button == osc4_input_.get()) {
+    for (Listener* listener : listeners_)
+      listener->oscInputToggled(this, 3, clicked_button->getToggleState());
+  }
+  else if (clicked_button == sample_input_.get()) {""")
+replace(p, "  else\n    osc3_input_->setToggleState(input, dontSendNotification);",
+        """  else if (oscillator_index == 2)
+    osc3_input_->setToggleState(input, dontSendNotification);
+  else if (oscillator_index == 3)
+    osc4_input_->setToggleState(input, dontSendNotification);""")
+# Enable horizontal thumb rendering with the existing native GL scrollbar.
+p = "src/interface/editor_components/open_gl_multi_quad.h"
+replace(p, "OpenGlScrollBar() : ScrollBar(true)", "explicit OpenGlScrollBar(bool vertical = true) : ScrollBar(vertical)")
+replace(p, "bar_.setRounding(getWidth() * 0.25f);", "bar_.setRounding(std::min(getWidth(), getHeight()) * 0.25f);")
+replace(p, """      if (last_hover != hover_amount_) {
+        if (shrink_left_)
+          setQuadHorizontal(0, -1.0f, 1.0f + hover_amount_);
+        else
+          setQuadHorizontal(0, 0.0f - hover_amount_, 1.0f + hover_amount_);
+      }
+
+      Range<double> range = scroll_bar_->getCurrentRange();
+      Range<double> total_range = scroll_bar_->getRangeLimit();
+      float start_ratio = (range.getStart() - total_range.getStart()) / total_range.getLength();
+      float end_ratio = (range.getEnd() - total_range.getStart()) / total_range.getLength();
+      setQuadVertical(0, 1.0f - 2.0f * end_ratio, 2.0f * (end_ratio - start_ratio));""",
+        """      Range<double> range = scroll_bar_->getCurrentRange();
+      Range<double> total_range = scroll_bar_->getRangeLimit();
+      if (total_range.getLength() <= 0.0) return;
+      float start_ratio = (range.getStart() - total_range.getStart()) / total_range.getLength();
+      float end_ratio = (range.getEnd() - total_range.getStart()) / total_range.getLength();
+      if (scroll_bar_->isVertical()) {
+        if (last_hover != hover_amount_) {
+          if (shrink_left_)
+            setQuadHorizontal(0, -1.0f, 1.0f + hover_amount_);
+          else
+            setQuadHorizontal(0, 0.0f - hover_amount_, 1.0f + hover_amount_);
+        }
+        setQuadVertical(0, 1.0f - 2.0f * end_ratio, 2.0f * (end_ratio - start_ratio));
+      }
+      else {
+        setQuadHorizontal(0, -1.0f + 2.0f * start_ratio, 2.0f * (end_ratio - start_ratio));
+        setQuadVertical(0, -1.0f, 1.0f + hover_amount_);
+      }""")
+replace(p, """    void mouseUp(const MouseEvent& e) override {
+      ScrollBar::mouseDown(e);""",
+        """    void mouseUp(const MouseEvent& e) override {
+      ScrollBar::mouseUp(e);""")
+# Two independent viewports; keep logical SynthSection registration so all
+# controls, modulation destinations and resources retain stable ownership.
+p = "src/interface/editor_sections/synthesis_interface.h"
+replace(p, "public SampleSection::Listener, public FilterSection::Listener {",
+        """public SampleSection::Listener, public FilterSection::Listener,
+                           public ScrollBar::Listener {
+  class RackViewport : public Viewport {
+    public:
+      std::function<void()> onScroll;
+      void visibleAreaChanged(const Rectangle<int>& area) override {
+        Viewport::visibleAreaChanged(area);
+        if (onScroll) onScroll();
+      }
+  };""")
+replace(p, "    void paintBackground(Graphics& g) override;",
+        """    void paintBackground(Graphics& g) override;
+    void paintChildrenShadows(Graphics& g) override { }
+    void paintBackgroundShadow(Graphics&) override { }
+    void buttonClicked(Button* button) override;
+    void setAllValues(vital::control_map& controls) override;
+    void updateRackVisibility();
+    void restoreModule(SynthSection* section);
+    void scrollBarMoved(ScrollBar* bar, double position) override;
+    void rackScrolled();""")
+replace(p, "  private:\n    std::unique_ptr<FilterSection>",
+        """  private:
+    Component generator_content_, filter_content_;
+    RackViewport generator_viewport_, filter_viewport_;
+    std::unique_ptr<OpenGlScrollBar> generator_scroll_, filter_scroll_;
+    std::unique_ptr<OpenGlToggleButton> oscillator_presence_[vital::kNumOscillators];
+    std::unique_ptr<OpenGlToggleButton> filter_presence_[2];
+    bool laying_out_ = false;
+    std::unique_ptr<FilterSection>""")
+p = "src/interface/editor_sections/synthesis_interface.cpp"
+replace(p, '#include "sample_section.h"',
+        '#include "sample_section.h"\n#include "full_interface.h"\n#include "text_look_and_feel.h"')
+replace(p, 'SynthSection("synthesis") {',
+        '''SynthSection("synthesis") {
+  addAndMakeVisible(generator_viewport_);
+  addAndMakeVisible(filter_viewport_);
+  generator_viewport_.setViewedComponent(&generator_content_, false);
+  filter_viewport_.setViewedComponent(&filter_content_, false);
+  generator_viewport_.setScrollBarsShown(false, false, true, false);
+  filter_viewport_.setScrollBarsShown(false, false, false, true);
+  generator_viewport_.onScroll = filter_viewport_.onScroll = [this] { rackScrolled(); };
+  generator_scroll_ = std::make_unique<OpenGlScrollBar>();
+  filter_scroll_ = std::make_unique<OpenGlScrollBar>(false);
+  for (auto* bar : {generator_scroll_.get(), filter_scroll_.get()}) {
+    addAndMakeVisible(bar);
+    addOpenGlComponent(bar->getGlComponent());
+    bar->addListener(this);
+  }
+  generator_scroll_->setShrinkLeft(true);''')
+for obj,content in [("filter_section_2_","filter_content_"),("filter_section_1_","filter_content_"),
+                    ("oscillators_[i]","generator_content_"),("sample_section_","generator_content_")]:
+    indent = "    " if "[i]" in obj else "  "
+    replace(p, f"addSubSection({obj}.get());", f"addSubSection({obj}.get(), false);\n{indent}{content}.addAndMakeVisible({obj}.get());")
+replace(p, "  setOpaque(false);",
+        """  for (int i = 0; i < vital::kNumOscillators; ++i) {
+    oscillator_presence_[i] = std::make_unique<OpenGlToggleButton>("osc_" + String(i + 1) + "_rack_present");
+    addButton(oscillator_presence_[i].get());
+    oscillator_presence_[i]->setLookAndFeel(TextLookAndFeel::instance());
+    oscillator_presence_[i]->setToggleState(i < 3, dontSendNotification);
+  }
+  for (int i = 0; i < 2; ++i) {
+    filter_presence_[i] = std::make_unique<OpenGlToggleButton>("filter_" + String(i + 1) + "_rack_present");
+    addButton(filter_presence_[i].get());
+    filter_presence_[i]->setLookAndFeel(TextLookAndFeel::instance());
+    filter_presence_[i]->setToggleState(true, dontSendNotification);
+  }
+  setOpaque(false);""")
+replace(p, "SynthesisInterface::~SynthesisInterface() { }",
+        """SynthesisInterface::~SynthesisInterface() {
+  generator_viewport_.onScroll = {};
+  filter_viewport_.onScroll = {};
+  generator_scroll_->removeListener(this);
+  filter_scroll_->removeListener(this);
+  generator_viewport_.setViewedComponent(nullptr, false);
+  filter_viewport_.setViewedComponent(nullptr, false);
+}
+
+void SynthesisInterface::scrollBarMoved(ScrollBar* bar, double position) {
+  if (bar == generator_scroll_.get()) generator_viewport_.setViewPosition(0, (int)position);
+  else if (bar == filter_scroll_.get()) filter_viewport_.setViewPosition((int)position, 0);
+}
+
+void SynthesisInterface::rackScrolled() {
+  if (laying_out_ || !generator_scroll_ || !filter_scroll_) return;
+  generator_scroll_->setCurrentRange(generator_viewport_.getViewPositionY(), generator_viewport_.getHeight(), dontSendNotification);
+  filter_scroll_->setCurrentRange(filter_viewport_.getViewPositionX(), filter_viewport_.getWidth(), dontSendNotification);
+  repaintBackground();
+  if (auto* parent = findParentComponentOfClass<FullInterface>())
+    parent->modulationRackScrolled();
+}
+
+void SynthesisInterface::buttonClicked(Button* button) {
+  SynthSection::buttonClicked(button);
+  if (button->getName().endsWith("_rack_present")) updateRackVisibility();
+}
+
+void SynthesisInterface::setAllValues(vital::control_map& controls) {
+  SynthSection::setAllValues(controls);
+  updateRackVisibility();
+}
+
+void SynthesisInterface::updateRackVisibility() {
+  if (getWidth() <= 0 || getHeight() <= 0 || laying_out_) return;
+  resized();
+  rackScrolled();
+}
+
+void SynthesisInterface::restoreModule(SynthSection* section) {
+  if (section == filter_section_1_.get() || section == filter_section_2_.get())
+    filter_content_.addAndMakeVisible(section);
+  else
+    generator_content_.addAndMakeVisible(section);
+  section->setParent(this);
+  resized();
+}""")
+body(p, "void SynthesisInterface::paintBackground(Graphics& g)", '''
+  g.fillAll(findColour(Skin::kBackground, true));
+  g.saveState();
+  g.reduceClipRegion(generator_viewport_.getBounds());
+  for (auto& editor : oscillators_)
+    if (editor->isVisible() && generator_content_.isParentOf(editor.get())) {
+      paintChildShadow(g, editor.get());
+      paintChildBackground(g, editor.get());
+    }
+  paintChildShadow(g, sample_section_.get());
+  paintChildBackground(g, sample_section_.get());
+  g.restoreState();
+  g.saveState();
+  g.reduceClipRegion(filter_viewport_.getBounds());
+  for (auto* editor : {filter_section_1_.get(), filter_section_2_.get()})
+    if (editor->isVisible() && filter_content_.isParentOf(editor)) {
+      paintChildShadow(g, editor);
+      paintChildBackground(g, editor);
+    }
+  g.restoreState();
+  paintOpenGlChildrenBackgrounds(g);
+''')
+body(p, "void SynthesisInterface::resized()", '''
+  if (getWidth() <= 0 || getHeight() <= 0) return;
+  laying_out_ = true;
+  int padding = std::max(1, (int)getPadding());
+  int knob = std::max(1, (int)getKnobSectionHeight());
+  int heading = std::max(16, (int)findValue(Skin::kTextButtonHeight));
+  int scroll = std::max(8, (int)findValue(Skin::kLargePadding));
+  int generator_width = std::max(1, getWidth() - scroll);
+  int card_height = 2 * knob - (int)oscillators_[0]->findValue(Skin::kWidgetMargin);
+  int lower_height = std::max(2 * knob + heading + scroll + padding, getHeight() * 32 / 100);
+  int filter_header_y = std::max(heading + padding + knob, getHeight() - lower_height);
+  int generator_height = std::max(1, filter_header_y - heading - 2 * padding);
+  int filter_y = filter_header_y + heading + padding;
+  int filter_height = std::max(1, getHeight() - filter_y - scroll);
+
+  auto old_generator = generator_viewport_.getViewPositionY();
+  auto old_filter = filter_viewport_.getViewPositionX();
+  generator_viewport_.setBounds(0, heading + padding, generator_width, generator_height);
+  filter_viewport_.setBounds(0, filter_y, getWidth(), filter_height);
+
+  int y = 0;
+  int button_width = generator_width / vital::kNumOscillators;
+  for (int i = 0; i < vital::kNumOscillators; ++i) {
+    auto* presence = oscillator_presence_[i].get();
+    bool present = presence->getToggleState();
+    presence->setText(String(present ? "- OSC " : "+ OSC ") + String(i + 1));
+    presence->setBounds(i * button_width, 0, std::max(1, button_width - padding), heading);
+    auto* editor = oscillators_[i].get();
+    if (editor->getParentComponent() != &generator_content_) continue;
+    editor->setVisible(present);
+    editor->setBounds(0, y, generator_width, card_height);
+    editor->setScrollWheelEnabled(false);
+    if (present) y += card_height + padding;
+  }
+  sample_section_->setBounds(0, y, generator_width, knob);
+  sample_section_->setScrollWheelEnabled(false);
+  int total_generator = std::max(generator_height, y + knob);
+  generator_content_.setSize(generator_width, total_generator);
+
+  int x = 0;
+  int filter_width = std::max((getWidth() - padding) / 2, knob * 5);
+  for (int i = 0; i < 2; ++i) {
+    auto* presence = filter_presence_[i].get();
+    bool present = presence->getToggleState();
+    presence->setText(String(present ? "- FILTER " : "+ FILTER ") + String(i + 1));
+    presence->setBounds(i * (getWidth()/2), filter_header_y,
+                        std::max(1, getWidth()/2 - padding), heading);
+    auto* editor = i == 0 ? filter_section_1_.get() : filter_section_2_.get();
+    if (editor->getParentComponent() != &filter_content_) continue;
+    editor->setVisible(present);
+    editor->setBounds(x, 0, filter_width, filter_height);
+    editor->setScrollWheelEnabled(false);
+    if (present) x += filter_width + padding;
+  }
+  int total_filter = std::max(getWidth(), x - padding);
+  filter_content_.setSize(total_filter, filter_height);
+
+  generator_scroll_->setBounds(generator_width + 1, heading + padding, scroll - 2, generator_height);
+  filter_scroll_->setBounds(0, filter_y + filter_height + 1, getWidth(), scroll - 2);
+  generator_scroll_->setColor(findColour(Skin::kLightenScreen, true));
+  filter_scroll_->setColor(findColour(Skin::kLightenScreen, true));
+  generator_scroll_->setRangeLimits(0, total_generator, dontSendNotification);
+  filter_scroll_->setRangeLimits(0, total_filter, dontSendNotification);
+  generator_viewport_.setViewPosition(0, old_generator);
+  filter_viewport_.setViewPosition(old_filter, 0);
+  generator_scroll_->setCurrentRange(generator_viewport_.getViewPositionY(), generator_height, dontSendNotification);
+  filter_scroll_->setCurrentRange(filter_viewport_.getViewPositionX(), getWidth(), dontSendNotification);
+  laying_out_ = false;
+  SynthSection::resized();
+''')
+# Route child repaint requests through the clipped rack. When leaving native
+# zoom, restore the real module into its viewport rather than orphaning it.
+p = "src/interface/editor_sections/full_interface.h"
+replace(p, "    void setAllValues(vital::control_map& controls) override;",
+        """    void setAllValues(vital::control_map& controls) override;
+    void setValue(const std::string& name, vital::mono_float value, NotificationType notification) override;""")
+p = "src/interface/editor_sections/full_interface.cpp"
+replace(p, "if (child->getParentComponent() == synthesis_interface_.get()) {",
+        "if (synthesis_interface_ && (child == synthesis_interface_.get() || synthesis_interface_->isParentOf(child))) {")
+replace(p, "void FullInterface::repaintOpenGlBackground(OpenGlComponent* component) {",
+        """void FullInterface::repaintOpenGlBackground(OpenGlComponent* component) {
+  if (synthesis_interface_ && synthesis_interface_->isParentOf(component)) {
+    repaintSynthesisSection();
+    return;
+  }""")
+replace(p, "void FullInterface::setAllValues(vital::control_map& controls) {",
+        """void FullInterface::setValue(const std::string& name, vital::mono_float value, NotificationType notification) {
+  SynthSection::setValue(name, value, notification);
+  if (synthesis_interface_ && String(name).endsWith("_rack_present"))
+    synthesis_interface_->updateRackVisibility();
+}
+
+void FullInterface::setAllValues(vital::control_map& controls) {""")
+replace(p, """  full_screen_section_ = full_screen;
+
+  if (full_screen_section_)""",
+        """  if (full_screen_section_ && full_screen_section_ != full_screen && synthesis_interface_) {
+    removeSubSection(full_screen_section_);
+    synthesis_interface_->restoreModule(full_screen_section_);
+  }
+  full_screen_section_ = full_screen;
+
+  if (full_screen_section_)""")
+# Advanced page stays usable with the extra oscillator by scrolling its own
+# fixed-height panels while the voice/output settings remain at the bottom.
+p = "src/interface/editor_sections/master_controls_interface.h"
+replace(p, "class MasterControlsInterface  : public SynthSection {",
+        """class MasterControlsInterface : public SynthSection, public ScrollBar::Listener {
+  class AdvancedViewport : public Viewport {
+    public:
+      std::function<void()> onScroll;
+      void visibleAreaChanged(const Rectangle<int>& area) override {
+        Viewport::visibleAreaChanged(area);
+        if (onScroll) onScroll();
+      }
+  };""")
+replace(p, "    void setOscillatorBounds(int index, Rectangle<int> bounds) { oscillator_advanceds_[index]->setBounds(bounds); }",
+        """    void setOscillatorBounds(int, Rectangle<int>) { }
+    void scrollBarMoved(ScrollBar*, double position) override;
+    void advancedScrolled();
+    void paintChildrenShadows(Graphics&) override { }""")
+replace(p, "  private:\n    std::unique_ptr<OscillatorAdvancedSection>",
+        """  private:
+    Component advanced_content_;
+    AdvancedViewport advanced_viewport_;
+    std::unique_ptr<OpenGlScrollBar> advanced_scroll_;
+    bool laying_out_ = false;
+    std::unique_ptr<OscillatorAdvancedSection>""")
+p = "src/interface/editor_sections/master_controls_interface.cpp"
+replace(p, 'SynthSection("master_controls") {',
+        '''SynthSection("master_controls") {
+  addAndMakeVisible(advanced_viewport_);
+  advanced_viewport_.setViewedComponent(&advanced_content_, false);
+  advanced_viewport_.setScrollBarsShown(false, false, true, false);
+  advanced_viewport_.onScroll = [this] { advancedScrolled(); };
+  advanced_scroll_ = std::make_unique<OpenGlScrollBar>();
+  advanced_scroll_->setShrinkLeft(true);
+  addAndMakeVisible(advanced_scroll_.get());
+  addOpenGlComponent(advanced_scroll_->getGlComponent());
+  advanced_scroll_->addListener(this);''')
+replace(p, "      addSubSection(oscillator_advanceds_[i].get());",
+        "      addSubSection(oscillator_advanceds_[i].get(), false);\n      advanced_content_.addAndMakeVisible(oscillator_advanceds_[i].get());")
+replace(p, "MasterControlsInterface::~MasterControlsInterface() { }",
+        """MasterControlsInterface::~MasterControlsInterface() {
+  advanced_viewport_.onScroll = {};
+  advanced_scroll_->removeListener(this);
+  advanced_viewport_.setViewedComponent(nullptr, false);
+}
+void MasterControlsInterface::scrollBarMoved(ScrollBar*, double position) {
+  advanced_viewport_.setViewPosition(0, (int)position);
+}
+void MasterControlsInterface::advancedScrolled() {
+  if (laying_out_ || !advanced_scroll_) return;
+  advanced_scroll_->setCurrentRange(advanced_viewport_.getViewPositionY(), advanced_viewport_.getHeight(), dontSendNotification);
+  repaintBackground();
+  if (auto* parent = findParentComponentOfClass<FullInterface>())
+    parent->modulationRackScrolled();
+}""")
+body(p, "void MasterControlsInterface::paintBackground(Graphics& g)", '''
+  g.fillAll(findColour(Skin::kBackground, true));
+  g.saveState();
+  g.reduceClipRegion(advanced_viewport_.getBounds());
+  for (auto& editor : oscillator_advanceds_)
+    if (editor) { paintChildShadow(g, editor.get()); paintChildBackground(g, editor.get()); }
+  g.restoreState();
+  for (auto* editor : {static_cast<SynthSection*>(voice_settings_.get()),
+      static_cast<SynthSection*>(oversample_settings_.get()),
+      static_cast<SynthSection*>(display_settings_.get()),
+      static_cast<SynthSection*>(output_displays_.get())}) {
+    paintChildShadow(g, editor);
+    paintChildBackground(g, editor);
+  }
+  paintOpenGlChildrenBackgrounds(g);
+''')
+replace(p, """  int settings_top = padding;
+  if (oscillator_advanceds_[vital::kNumOscillators - 1])
+    settings_top = oscillator_advanceds_[vital::kNumOscillators - 1]->getBottom() + large_padding;""",
+        """  if (getWidth() <= 0 || getHeight() <= 0) return;
+  laying_out_ = true;
+  int settings_top = padding;
+  if (oscillator_advanceds_[0]) {
+    int knob = std::max(1, (int)getKnobSectionHeight());
+    int scroll = std::max(8, large_padding);
+    int width = std::max(1, getWidth() - scroll);
+    int height = std::max(1, getHeight() - 3 * knob - large_padding);
+    int offset = advanced_viewport_.getViewPositionY();
+    advanced_viewport_.setBounds(0, 0, width, height);
+    int y = 0;
+    for (auto& editor : oscillator_advanceds_) {
+      editor->setBounds(0, y, width, 2 * knob);
+      editor->setScrollWheelEnabled(false);
+      y += 2 * knob + padding;
+    }
+    int content_height = std::max(height, y - padding);
+    advanced_content_.setSize(width, content_height);
+    advanced_scroll_->setBounds(width + 1, 0, scroll - 2, height);
+    advanced_scroll_->setColor(findColour(Skin::kLightenScreen, true));
+    advanced_scroll_->setRangeLimits(0, content_height, dontSendNotification);
+    advanced_viewport_.setViewPosition(0, offset);
+    advanced_scroll_->setCurrentRange(advanced_viewport_.getViewPositionY(), height, dontSendNotification);
+    settings_top = height + large_padding;
+  }
+  else {
+    advanced_viewport_.setVisible(false);
+    advanced_scroll_->setVisible(false);
+  }
+  laying_out_ = false;""")
+# Redirect repaint for advanced viewport descendants.
+p = "src/interface/editor_sections/full_interface.cpp"
+replace(p, "  if (modulation_interface_ && modulation_interface_->isParentOf(child))",
+        """  if (master_controls_interface_ && master_controls_interface_->isParentOf(child))
+    child = master_controls_interface_.get();
+  if (modulation_interface_ && modulation_interface_->isParentOf(child))""")
+replace(p, "  if (modulation_interface_ && modulation_interface_->isParentOf(component)) {",
+        """  if (master_controls_interface_ && master_controls_interface_->isParentOf(component)) {
+    repaintChildBackground(master_controls_interface_.get());
+    return;
+  }
+  if (modulation_interface_ && modulation_interface_->isParentOf(component)) {""")
+# Native engine smoke test, called by Windows CI. No GUI or audio device
+# required; render actual notes, verify removed slots mute and state restores.
+p = "src/standalone/main.cpp"
+replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>')
+replace(p, '      else if (command.contains(" --help ") || command.contains(" -h ")) {',
+        '''      else if (command.contains(" --rack-test ")) {
+        HeadlessSynth synth;
+        synth.loadInitPreset();
+        auto& controls = synth.getControls();
+        bool ok = controls.count("osc_4_rack_present") && controls.count("filter_2_rack_present");
+        if (ok) {
+          for (int i = 1; i <= vital::kNumOscillators; ++i)
+            controls["osc_" + std::to_string(i) + "_on"]->set(i == 4 ? 1.0f : 0.0f);
+          controls["sample_on"]->set(0.0f);
+          controls["osc_4_rack_present"]->set(1.0f);
+          controls["osc_4_destination"]->set((float)vital::constants::kEffects);
+          auto renderPeak = [&]() {
+            std::vector<float> audio(8192, 0.0f);
+            synth.renderAudioForResynthesis(audio.data(), (int)audio.size(), 60);
+            float peak = 0.0f;
+            for (float sample : audio) {
+              if (!std::isfinite(sample)) return -1.0f;
+              peak = std::max(peak, std::abs(sample));
+            }
+            return peak;
+          };
+          float audible = renderPeak();
+          controls["osc_4_rack_present"]->set(0.0f);
+          float muted = renderPeak();
+          controls["osc_4_rack_present"]->set(1.0f);
+          controls["osc_4_destination"]->set((float)vital::constants::kFilter1);
+          controls["filter_1_on"]->set(1.0f);
+          controls["filter_1_rack_present"]->set(1.0f);
+          float filtered = renderPeak();
+          controls["filter_1_rack_present"]->set(0.0f);
+          float bypassed = renderPeak();
+          auto state = synth.saveToJson();
+          controls["osc_4_rack_present"]->set(0.0f);
+          bool restored = synth.loadFromJson(state);
+          ok = audible > 0.05f && muted >= 0.0f && muted < 0.001f &&
+               filtered > 0.05f && bypassed > 0.05f && restored &&
+               controls["osc_4_rack_present"]->value() > 0.5f &&
+               controls["filter_1_rack_present"]->value() < 0.5f &&
+               renderPeak() > 0.05f;
+          std::cout << "OSC4 peak: " << audible << ", removed: " << muted
+                    << ", filter: " << filtered << ", bypass: " << bypassed << newLine;
+        }
+        std::cout << (ok ? "VitaMod rack self-test passed" : "VitaMod rack self-test failed") << newLine;
+        setApplicationReturnValue(ok ? 0 : 1);
+        quit();
+      }
+      else if (command.contains(" --help ") || command.contains(" -h ")) {''')
+
+# Distinct preset feature version: older three-oscillator builds must reject
+# newer four-wavetable states rather than indexing beyond their old arrays.
+for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/JuceHeader.h",
+          "plugin/JuceLibraryCode/JucePluginDefines.h", "standalone/builds/vs19/resources.rc",
+          "plugin/builds/vs17/resources.rc", "standalone/builds/vs19/Vial_App.vcxproj",
+          "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
+    s = read(p)
+    assert "1.0.6" in s, p
+    write(p, s.replace("1.0.6", "1.1.0").replace("0x10006", "0x10100").replace("1,0,6,0", "1,1,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

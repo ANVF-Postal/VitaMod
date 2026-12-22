@@ -20,9 +20,22 @@ The note-related modulation sources are now laid out as a single eight-source
 row fixed below a scrollable ENV/LFO/RAND rack. The native modulation meters
 are wider and RAND has a larger waveform over Mode, Tempo, Sync and Stereo.
 The rack uses an actual viewport and vertical scrollbar; the eight note sources
-stay outside it. This build retains the fixed upstream module counts, original
-tab-selection behavior, and stock audio routing architecture. Independent
-oscillator/filter scrolling and expandable module counts remain next steps. Standalone and VST3 compile in parallel. The VST3 target uses a distinct plugin identity, not Vital’s. CLAP is deferred because the bundled JUCE version predates CLAP integration.
+stay outside it. The Voice page has separate scrollable generator and filter racks. The
+generator pool has four real wavetable oscillators (OSC4 is absent by default);
+the existing sample generator remains fixed. The filter pool has two real slots.
+The +/- rack controls change occupancy independently of bypass and retain settings
+and modulation assignments on removal/re-add. Absent sources are DSP-muted;
+absent filters use existing bypass routing. The modulation rack still uses fixed
+upstream counts. This is bounded expansion, not a fully dynamic execution graph.
+The Advanced page has its own scrollable oscillator controls. OSC4 can route to
+the existing filters/effects and has FM/RM inputs from OSC1 and OSC2; original
+three-oscillator FM/RM mappings are unchanged.
+
+Preset feature version is 1.1.0: old three-oscillator presets default OSC4 absent.
+Do not try opening new presets in earlier builds. Existing parameter IDs and
+sort order are retained; newly added parameters are appended. Removing a slot
+preserves its modulation edges and controls for re-add, rather than deleting
+the patch data (explicit destructive deletion and reordering are future work). Standalone and VST3 compile in parallel. The VST3 target uses a distinct plugin identity, not Vital’s. CLAP is deferred because the bundled JUCE version predates CLAP integration.
 
 ## Test on Windows
 
@@ -46,8 +59,9 @@ and closing the editor, playing MIDI, saving/restoring a DAW session, automation
 and multiple instances. The CI verifies the x64 binary and VST3 factory export,
 not loading in an actual DAW. The plugin is experimental.
 
-The workflow's command-line version smoke test is not an interactive UI or DSP
-validation. A Windows visual/audio smoke test is necessary. Do not install this
+The workflow checks the command-line version and renders headless notes from OSC4, verifies removal mutes it, checks filter routing/bypass and state restoration. This is not interactive UI or DAW validation. A Windows visual/audio smoke test is necessary. Do not install this
 as a replacement for Vital or previous VitaMod builds. No bundled commercial
 preset library is included. The companion exact corresponding-source artifact
 contains the patched source used to produce the executable with license headers.
+
+Test the +/- buttons, independent scroll positions, OSC4 wavetable editing, modulation and filter routing, bypass versus removal, zoom return, Advanced page scrolling, and preset/project save/reopen. Older three-oscillator presets should keep OSC4 absent.
