@@ -65,3 +65,6 @@ preset library is included. The companion exact corresponding-source artifact
 contains the patched source used to produce the executable with license headers.
 
 Test the +/- buttons, independent scroll positions, OSC4 wavetable editing, modulation and filter routing, bypass versus removal, zoom return, Advanced page scrolling, and preset/project save/reopen. Older three-oscillator presets should keep OSC4 absent.
+
+
+Rack layout refinement: oscillator additions follow the last generator (including the sampler); removal controls sit below their corresponding oscillator. Filter controls are in the lower rack footer. Modulation rack footer buttons reveal and select additional preallocated ENV, LFO and RAND sources up to their existing limits; unconnected tab reveals are editor-session state, while connected sources are restored by preset routing. All three modulation families share a common vertical tab height. RAND has a compact waveform-first editor and shorter MODE, TEMPO, SYNC and STEREO controls. Test adding from the footer, scrolling to the new source, reaching capacity, and returning to the footer after resizing.

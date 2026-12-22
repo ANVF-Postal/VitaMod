@@ -221,7 +221,8 @@ a = s.index("  int knob_section_height = getKnobSectionHeight();", s.index("void
 b = s.index("  tempo_->setBounds", a)
 s = s[:a] + '''  int margin = std::max(1, (int)findValue(Skin::kWidgetMargin));
   int available_height = std::max(1, getHeight() - 3 * margin);
-  int row_height = std::min((int)getKnobSectionHeight(), std::max(1, available_height * 36 / 100));
+  int row_height = std::min(std::max(1, (int)(0.70f * getKnobSectionHeight())),
+                            std::max(1, available_height * 36 / 100));
   int viewer_height = std::max(1, available_height - row_height);
   viewer_->setBounds(margin, margin, std::max(1, getWidth() - 2 * margin), viewer_height);
 
@@ -234,7 +235,7 @@ s = s[:a] + '''  int margin = std::max(1, (int)findValue(Skin::kWidgetMargin));
   int frequency_x = style_->getRight() + margin;
   placeTempoControls(frequency_x, control_y, tempo_width, row_height, frequency_.get(), sync_.get());
   int sync_x = frequency_x + tempo_width + margin;
-  int button_height = std::min(row_height, (int)findValue(Skin::kTextButtonHeight));
+  int button_height = std::min(row_height, std::max(1, (int)(0.70f * findValue(Skin::kTextButtonHeight))));
   int button_y = control_y + (row_height - button_height) / 2;
   sync_type_->setBounds(sync_x, button_y, sync_width, button_height);
   stereo_->setBounds(sync_type_->getRight() + margin, button_y,
@@ -715,12 +716,14 @@ replace(p, "  setOpaque(false);",
         """  for (int i = 0; i < vital::kNumOscillators; ++i) {
     oscillator_presence_[i] = std::make_unique<OpenGlToggleButton>("osc_" + String(i + 1) + "_rack_present");
     addButton(oscillator_presence_[i].get());
+    generator_content_.addAndMakeVisible(oscillator_presence_[i].get());
     oscillator_presence_[i]->setLookAndFeel(TextLookAndFeel::instance());
     oscillator_presence_[i]->setToggleState(i < 3, dontSendNotification);
   }
   for (int i = 0; i < 2; ++i) {
     filter_presence_[i] = std::make_unique<OpenGlToggleButton>("filter_" + String(i + 1) + "_rack_present");
     addButton(filter_presence_[i].get());
+    filter_content_.addAndMakeVisible(filter_presence_[i].get());
     filter_presence_[i]->setLookAndFeel(TextLookAndFeel::instance());
     filter_presence_[i]->setToggleState(true, dontSendNotification);
   }
@@ -805,54 +808,76 @@ body(p, "void SynthesisInterface::resized()", '''
   int generator_width = std::max(1, getWidth() - scroll);
   int card_height = 2 * knob - (int)oscillators_[0]->findValue(Skin::kWidgetMargin);
   int lower_height = std::max(2 * knob + heading + scroll + padding, getHeight() * 32 / 100);
-  int filter_header_y = std::max(heading + padding + knob, getHeight() - lower_height);
-  int generator_height = std::max(1, filter_header_y - heading - 2 * padding);
-  int filter_y = filter_header_y + heading + padding;
+  int filter_y = std::max(knob + padding, getHeight() - lower_height);
+  int generator_height = std::max(1, filter_y - padding);
   int filter_height = std::max(1, getHeight() - filter_y - scroll);
 
   auto old_generator = generator_viewport_.getViewPositionY();
   auto old_filter = filter_viewport_.getViewPositionX();
-  generator_viewport_.setBounds(0, heading + padding, generator_width, generator_height);
+  generator_viewport_.setBounds(0, 0, generator_width, generator_height);
   filter_viewport_.setBounds(0, filter_y, getWidth(), filter_height);
 
   int y = 0;
   int button_width = generator_width / vital::kNumOscillators;
+  int remove_height = std::max(12, heading * 7 / 10);
   for (int i = 0; i < vital::kNumOscillators; ++i) {
     auto* presence = oscillator_presence_[i].get();
     bool present = presence->getToggleState();
     presence->setText(String(present ? "- OSC " : "+ OSC ") + String(i + 1));
-    presence->setBounds(i * button_width, 0, std::max(1, button_width - padding), heading);
     auto* editor = oscillators_[i].get();
     if (editor->getParentComponent() != &generator_content_) continue;
     editor->setVisible(present);
     editor->setBounds(0, y, generator_width, card_height);
     editor->setScrollWheelEnabled(false);
-    if (present) y += card_height + padding;
+    if (present) {
+      y += card_height;
+      presence->setBounds(generator_width - button_width, y, button_width, remove_height);
+      y += remove_height + padding;
+    }
   }
   sample_section_->setBounds(0, y, generator_width, knob);
   sample_section_->setScrollWheelEnabled(false);
-  int total_generator = std::max(generator_height, y + knob);
+  y += knob + padding;
+  int add_x = 0;
+  for (int i = 0; i < vital::kNumOscillators; ++i) {
+    auto* presence = oscillator_presence_[i].get();
+    if (!presence->getToggleState()) {
+      presence->setBounds(add_x, y, std::max(1, button_width - padding), heading);
+      add_x += button_width;
+    }
+  }
+  if (add_x) y += heading + padding;
+  int total_generator = std::max(generator_height, y);
   generator_content_.setSize(generator_width, total_generator);
 
   int x = 0;
   int filter_width = std::max((getWidth() - padding) / 2, knob * 5);
+  int filter_card_height = std::max(1, filter_height - heading - padding);
   for (int i = 0; i < 2; ++i) {
     auto* presence = filter_presence_[i].get();
     bool present = presence->getToggleState();
     presence->setText(String(present ? "- FILTER " : "+ FILTER ") + String(i + 1));
-    presence->setBounds(i * (getWidth()/2), filter_header_y,
-                        std::max(1, getWidth()/2 - padding), heading);
     auto* editor = i == 0 ? filter_section_1_.get() : filter_section_2_.get();
     if (editor->getParentComponent() != &filter_content_) continue;
     editor->setVisible(present);
-    editor->setBounds(x, 0, filter_width, filter_height);
+    editor->setBounds(x, 0, filter_width, filter_card_height);
     editor->setScrollWheelEnabled(false);
-    if (present) x += filter_width + padding;
+    if (present) {
+      presence->setBounds(x, filter_card_height + padding, filter_width, heading);
+      x += filter_width + padding;
+    }
+  }
+  for (int i = 0; i < 2; ++i) {
+    auto* presence = filter_presence_[i].get();
+    if (!presence->getToggleState()) {
+      presence->setBounds(x, filter_card_height + padding, filter_width, heading);
+      x += filter_width + padding;
+    }
   }
   int total_filter = std::max(getWidth(), x - padding);
   filter_content_.setSize(total_filter, filter_height);
 
-  generator_scroll_->setBounds(generator_width + 1, heading + padding, scroll - 2, generator_height);
+  generator_scroll_->setBounds(generator_width + 1, 0, scroll - 2, generator_height);
   filter_scroll_->setBounds(0, filter_y + filter_height + 1, getWidth(), scroll - 2);
   generator_scroll_->setColor(findColour(Skin::kLightenScreen, true));
   filter_scroll_->setColor(findColour(Skin::kLightenScreen, true));
@@ -1018,6 +1043,77 @@ replace(p, "  if (modulation_interface_ && modulation_interface_->isParentOf(com
 p = "src/interface/editor_sections/modulation_matrix.cpp"
 replace(p, '    { "osc_3_", "Oscillator 3", true },',
         '    { "osc_3_", "Oscillator 3", true },\n    { "osc_4_", "Oscillator 4", true },')
+
+# Rack footer: explicitly reveal existing modulation slots, without changing DSP.
+p = "src/interface/editor_components/modulation_tab_selector.h"
+replace(p, "    int getNumModulationsToShow();\n", "")
+replace(p, "    void setMinModulationsShown(int num)", "    int getNumModulationsToShow();\n    void setMinModulationsShown(int num)")
+p = "src/interface/editor_components/modulation_tab_selector.cpp"
+replace(p, "float cell_height = float(getHeight() + 1) / num_to_show;", "float cell_height = float(getHeight()) / num_to_show;")
+p = "src/interface/editor_sections/modulation_interface.h"
+replace(p, "    Component rack_;", '''    void addModulator(int group);
+    int shown_counts_[3] = {0, 0, 0};
+    std::unique_ptr<OpenGlToggleButton> add_modulator_[3];
+    Component rack_;''')
+p = "src/interface/editor_sections/modulation_interface.cpp"
+replace(p, '#include "full_interface.h"', '#include "full_interface.h"\n#include "text_look_and_feel.h"')
+replace(p, '  random_tab_selector_->drawBorders(true);', '''  random_tab_selector_->drawBorders(true);
+  const char* add_names[] = {"+ ENV", "+ LFO", "+ RAND"};
+  for (int i = 0; i < 3; ++i) {
+    add_modulator_[i] = std::make_unique<OpenGlToggleButton>(add_names[i]);
+    auto* button = add_modulator_[i].get();
+    button->setLookAndFeel(TextLookAndFeel::instance());
+    button->setText(add_names[i]);
+    button->setClickingTogglesState(false);
+    rack_.addAndMakeVisible(button);
+    addOpenGlComponent(button->getGlComponent());
+    button->onClick = [this, i] { addModulator(i); };
+  }''')
+replace(p, "  int envelope_height = std::max(2 * knob_height, rack_height * 34 / 100);\n  int lfo_height = std::max(3 * knob_height, rack_height * 43 / 100);\n  int random_height = std::max(2 * knob_height, rack_height * 35 / 100);", '''  int tab_height = std::max(1, (std::max(3 * knob_height, rack_height * 43 / 100) + 2) / 4);
+  shown_counts_[0] = envelope_tab_selector_->getNumModulationsToShow();
+  shown_counts_[1] = lfo_tab_selector_->getNumModulationsToShow();
+  shown_counts_[2] = random_tab_selector_->getNumModulationsToShow();
+  int envelope_height = shown_counts_[0] * tab_height;
+  int lfo_height = shown_counts_[1] * tab_height;
+  int random_height = shown_counts_[2] * tab_height;''')
+replace(p, "  int content_height = random_y + random_height;", '''  int footer_y = random_y + random_height + padding;
+  int footer_height = std::max(16, (int)findValue(Skin::kTextButtonHeight));
+  int content_height = footer_y + footer_height + padding;''')
+replace(p, "  rack_.setSize(rack_width, content_height);", '''  rack_.setSize(rack_width, content_height);
+  const int capacities[] = {vital::kNumEnvelopes, vital::kNumLfos, vital::kNumRandomLfos};
+  const char* add_names[] = {"+ ENV", "+ LFO", "+ RAND"};
+  const char* full_names[] = {"ENV FULL", "LFO FULL", "RAND FULL"};
+  int footer_width = rack_width / 3;
+  for (int i = 0; i < 3; ++i) {
+    bool available = shown_counts_[i] < capacities[i];
+    add_modulator_[i]->setEnabled(available);
+    add_modulator_[i]->setText(available ? add_names[i] : full_names[i]);
+    add_modulator_[i]->setBounds(i * footer_width, footer_y,
+                                std::max(1, footer_width - padding), footer_height);
+  }''')
+replace(p, "void ModulationInterface::checkNumShown() {", '''void ModulationInterface::addModulator(int group) {
+  ModulationTabSelector* selectors[] = {envelope_tab_selector_.get(), lfo_tab_selector_.get(),
+                                        random_tab_selector_.get()};
+  const int capacities[] = {vital::kNumEnvelopes, vital::kNumLfos, vital::kNumRandomLfos};
+  auto* selector = selectors[group];
+  int shown = selector->getNumModulationsToShow();
+  if (shown >= capacities[group]) return;
+  selector->setMinModulationsShown(shown + 1);
+  resized();
+  selector->checkNumShown(false);
+  selector->modulationClicked(selector->getButton(shown));
+  rack_viewport_.setViewPosition(0, selector->getY());
+  rackScrolled(rack_viewport_.getViewPositionY());
+}
+
+void ModulationInterface::checkNumShown() {
+  if (!laying_out_ && getWidth() > 0 && getHeight() > 0 &&
+      (shown_counts_[0] != envelope_tab_selector_->getNumModulationsToShow() ||
+       shown_counts_[1] != lfo_tab_selector_->getNumModulationsToShow() ||
+       shown_counts_[2] != random_tab_selector_->getNumModulationsToShow())) {
+    resized();
+    rackScrolled(rack_viewport_.getViewPositionY());
+  }''')
 
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
