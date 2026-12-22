@@ -51,7 +51,7 @@ public:
         g.setColour(pressed||hovered?tile.brighter(.12f):panel);g.fillRoundedRectangle(b,4);
         g.setColour(line);g.drawRoundedRectangle(b,4,1);
         g.setColour(isEnabled()?mint:line);g.fillRoundedRectangle(4.f,25.f,3.f,juce::jmax(1.f,float(getHeight()-31)),1.5f);
-        text(g,getButtonText(),{3,3,getWidth()-6,19},11.f,isEnabled()?ink:muted,juce::Justification::centred);
+        rack::text(g,getButtonText(),{3,3,getWidth()-6,19},11.f,isEnabled()?ink:muted,juce::Justification::centred);
     }
 };
 class Plot final : public juce::Component {
