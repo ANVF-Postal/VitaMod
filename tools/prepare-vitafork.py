@@ -1379,6 +1379,298 @@ replace(p, "    random_lfos_[index]->reset();\n  }", '''    random_lfos_[index]-
   }
   rackScrolled(rack_viewport_.getViewPositionY());''')
 
+# Full modulator rack: one editor per explicitly revealed or used source.
+# The left scroll area is a navigation/index list, not a family selector.
+# Keep ENV1 in the DSP for normal amplitude shaping, but hide its untouched
+# editor until requested, just like other modulators.
+p = "src/interface/editor_components/modulation_tab_selector.cpp"
+replace(p, """  modulation_buttons_[0]->select(selections_enabled_);
+
+  if (getNumModulationsToShow()""", """  if (external_layout_) return;
+  modulation_buttons_[0]->select(selections_enabled_);
+
+  if (getNumModulationsToShow()""")
+replace(p, "int ModulationTabSelector::getNumModulationsToShow() {", """int ModulationTabSelector::getNumModulationsToShow() {
+  if (external_layout_) {
+    int visible = 0;
+    for (auto& button : modulation_buttons_)
+      if (button->isVisible()) ++visible;
+    return visible;
+  }""")
+p = "src/interface/editor_sections/modulation_interface.h"
+replace(p, "class EnvelopeSection;", "class SynthBase;\nclass EnvelopeSection;")
+replace(p, "    static constexpr int kMinEnvelopeModulationsToShow = 3;", "    static constexpr int kMinEnvelopeModulationsToShow = 0;")
+replace(p, "    static constexpr int kMinLfoModulationsToShow = 4;", "    static constexpr int kMinLfoModulationsToShow = 0;")
+replace(p, "    static constexpr int kMinRandomModulationsToShow = 2;", "    static constexpr int kMinRandomModulationsToShow = 0;")
+replace(p, "    int shown_counts_[3] = {0, 0, 0};", """    SynthBase* synth_ = nullptr;
+    int editor_heading_height_ = 1;
+    SynthSection* editorForSource(ModulationButton* button);
+    bool revealUsedSources(bool restore_controls);""")
+p = "src/interface/editor_sections/modulation_interface.cpp"
+replace(p, '#include "text_look_and_feel.h"', '#include "text_look_and_feel.h"\n#include "synth_parameters.h"\n#include "modulation_connection_processor.h"\n#include <cmath>')
+replace(p, 'SynthSection("modulation") {', 'SynthSection("modulation") {\n  synth_ = synth_data->synth;')
+for obj in ["envelopes_","lfos_","random_lfos_"]:
+    replace(p, f"    {obj}[i]->setVisible(i == 0);", f"    {obj}[i]->setVisible(false);")
+replace(p, '''    source_content_.addAndMakeVisible(button);
+    addOpenGlComponent(button->getGlComponent());
+    button->onClick = [this, i] { addModulator(i); };''', '''    rack_.addAndMakeVisible(button);
+    addOpenGlComponent(button->getGlComponent());
+    button->onClick = [this, i] { addModulator(i); };''')
+body(p, "void ModulationInterface::paintBackground(Graphics& g)", '''
+  g.fillAll(findColour(Skin::kBackground, true));
+  paintBackgroundShadow(g);
+  g.saveState();
+  g.reduceClipRegion(rack_viewport_.getBounds());
+  for (auto* button : source_order_) {
+    auto* editor = editorForSource(button);
+    if (!editor || !editor->isVisible()) continue;
+    auto bounds = getLocalArea(editor, editor->getLocalBounds());
+    Rectangle<int> header(bounds.getX(), bounds.getY() - editor_heading_height_,
+                          bounds.getWidth(), editor_heading_height_);
+    auto card = header.getUnion(bounds);
+    paintBody(g, card);
+    paintChildBackground(g, editor);
+    setLabelFont(g);
+    String label = button->getName().toUpperCase().replaceCharacter('_', ' ');
+    if (label.startsWith("RANDOM ")) label = label.replace("RANDOM ", "RAND ");
+    g.drawText(label, header.reduced(6, 0), Justification::centredLeft, true);
+    paintBorder(g, card);
+  }
+  g.restoreState();
+  g.saveState();
+  g.reduceClipRegion(source_viewport_.getBounds());
+  for (auto* button : source_order_)
+    if (button->isVisible()) paintOpenGlBackground(g, button);
+  g.restoreState();
+  paintChildBackground(g, keyboard_modulations_top_.get());
+  paintChildBackground(g, keyboard_modulations_bottom_.get());
+''')
+body(p, "void ModulationInterface::paintBackgroundShadow(Graphics& g)", '''
+  g.saveState();
+  g.reduceClipRegion(rack_viewport_.getBounds());
+  for (auto* button : source_order_) {
+    auto* editor = editorForSource(button);
+    if (!editor || !editor->isVisible()) continue;
+    auto bounds = getLocalArea(editor, editor->getLocalBounds());
+    bounds.setTop(bounds.getY() - editor_heading_height_);
+    paintTabShadow(g, bounds);
+  }
+  g.restoreState();
+  paintTabShadow(g, source_viewport_.getBounds());
+  paintTabShadow(g, keyboard_modulations_top_->getBounds());
+  paintTabShadow(g, keyboard_modulations_bottom_->getBounds());
+''')
+body(p, "void ModulationInterface::resized()", '''
+  if (getWidth() <= 0 || getHeight() <= 0) return;
+  laying_out_ = true;
+  int padding = std::max(1, (int)getPadding());
+  int notes_height = std::max(32, getHeight() / 10);
+  int notes_y = getHeight() - notes_height;
+  int rack_height = std::max(1, notes_y - padding);
+  int scroll_width = std::max(8, (int)findValue(Skin::kLargePadding));
+  int mod_width = (int)findValue(Skin::kModulationButtonWidth);
+  int rack_x = mod_width + scroll_width + padding;
+  int rack_width = std::max(1, getWidth() - rack_x - scroll_width);
+  int knob_height = (int)getKnobSectionHeight();
+  source_tab_height_ = std::max(1, (std::max(3 * knob_height, rack_height * 43 / 100) + 2) / 4);
+  source_footer_height_ = std::max(16, (int)findValue(Skin::kTextButtonHeight));
+  editor_heading_height_ = std::max(16, source_footer_height_);
+  int envelope_height = 3 * source_tab_height_;
+  int lfo_height = 4 * source_tab_height_;
+  int random_height = 2 * source_tab_height_;
+  int position = rack_viewport_.getViewPositionY();
+
+  source_viewport_.setBounds(0, 0, mod_width, rack_height);
+  source_scroll_->setBounds(mod_width + 1, 0, scroll_width - 2, rack_height);
+  source_scroll_->setColor(findColour(Skin::kLightenScreen, true));
+  layoutSourceTabs();
+
+  rack_viewport_.setBounds(rack_x, 0, rack_width, rack_height);
+  int y = 0;
+  for (auto* button : source_order_) {
+    auto* editor = editorForSource(button);
+    if (!editor) continue;
+    int height = button->getName().startsWith("env_") ? envelope_height :
+                 button->getName().startsWith("lfo_") ? lfo_height : random_height;
+    y += editor_heading_height_;
+    editor->setBounds(0, y, rack_width, height);
+    editor->setScrollWheelEnabled(false);
+    y += height + padding;
+  }
+  // Add controls follow the last full editor, not the glance list.
+  for (int g = 0; g < 3; ++g) {
+    int left = g * rack_width / 3;
+    int right = (g + 1) * rack_width / 3;
+    add_modulator_[g]->setBounds(left, y, std::max(1, right - left - padding), source_footer_height_);
+  }
+  int content_height = std::max(rack_height, y + source_footer_height_ + padding);
+  rack_.setSize(rack_width, content_height);
+
+  const int half = (getWidth() - padding) / 2;
+  keyboard_modulations_top_->setBounds(0, notes_y, half, notes_height);
+  keyboard_modulations_bottom_->setBounds(half + padding, notes_y,
+      getWidth() - half - padding, notes_height);
+  envelope_tab_selector_->setFontSize(getModFontSize());
+  lfo_tab_selector_->setFontSize(getModFontSize());
+  random_tab_selector_->setFontSize(getModFontSize());
+  keyboard_modulations_top_->setFontSize(getModFontSize());
+  keyboard_modulations_bottom_->setFontSize(getModFontSize());
+  rack_scroll_bar_->setBounds(rack_x + rack_width + 1, 0, scroll_width - 2, rack_height);
+  rack_scroll_bar_->setColor(findColour(Skin::kLightenScreen, true));
+  rack_scroll_bar_->setRangeLimits(0.0, content_height, dontSendNotification);
+  rack_viewport_.setViewPosition(0, position);
+  rack_scroll_bar_->setCurrentRange(rack_viewport_.getViewPositionY(), rack_height, dontSendNotification);
+  laying_out_ = false;
+  SynthSection::resized();
+''')
+body(p, "void ModulationInterface::reset()", '''
+  envelope_tab_selector_->reset();
+  lfo_tab_selector_->reset();
+  random_tab_selector_->reset();
+  keyboard_modulations_top_->reset();
+  keyboard_modulations_bottom_->reset();
+  source_order_.clear();
+  revealUsedSources(true);
+  resized();
+  source_viewport_.setViewPosition(0, 0);
+  rack_viewport_.setViewPosition(0, 0);
+  for (auto* button : source_order_) {
+    auto* editor = editorForSource(button);
+    if (editor) editor->reset();
+  }
+  sourceListScrolled(0);
+  rackScrolled(0);
+''')
+body(p, "void ModulationInterface::addModulator(int group)", '''
+  ModulationTabSelector* selectors[] = {envelope_tab_selector_.get(), lfo_tab_selector_.get(),
+                                        random_tab_selector_.get()};
+  const int capacities[] = {vital::kNumEnvelopes, vital::kNumLfos, vital::kNumRandomLfos};
+  auto* selector = selectors[group];
+  for (int i = 0; i < capacities[group]; ++i) {
+    auto* button = selector->getButton(i);
+    if (std::find(source_order_.begin(), source_order_.end(), button) != source_order_.end()) continue;
+    source_order_.push_back(button);
+    resized();
+    selector->modulationClicked(button);
+    if (button->getBottom() > source_viewport_.getViewPositionY() + source_viewport_.getHeight())
+      source_viewport_.setViewPosition(0, button->getBottom() - source_viewport_.getHeight());
+    sourceListScrolled(source_viewport_.getViewPositionY());
+    return;
+  }
+''')
+replace(p, "void ModulationInterface::layoutSourceTabs() {", '''SynthSection* ModulationInterface::editorForSource(ModulationButton* button) {
+  for (int i = 0; i < vital::kNumEnvelopes; ++i)
+    if (button == envelope_tab_selector_->getButton(i)) return envelopes_[i].get();
+  for (int i = 0; i < vital::kNumLfos; ++i)
+    if (button == lfo_tab_selector_->getButton(i)) return lfos_[i].get();
+  for (int i = 0; i < vital::kNumRandomLfos; ++i)
+    if (button == random_tab_selector_->getButton(i)) return random_lfos_[i].get();
+  return nullptr;
+}
+
+bool ModulationInterface::revealUsedSources(bool restore_controls) {
+  if (!synth_) return false;
+  ModulationTabSelector* selectors[] = {envelope_tab_selector_.get(), lfo_tab_selector_.get(),
+                                        random_tab_selector_.get()};
+  const int capacities[] = {vital::kNumEnvelopes, vital::kNumLfos, vital::kNumRandomLfos};
+  bool changed = false;
+  auto connections = synth_->getModulationConnections();
+  auto& controls = synth_->getControls();
+  for (int g = 0; g < 3; ++g) {
+    for (int i = 0; i < capacities[g]; ++i) {
+      auto* button = selectors[g]->getButton(i);
+      if (std::find(source_order_.begin(), source_order_.end(), button) != source_order_.end()) continue;
+      std::string name = button->getName().toStdString();
+      std::string prefix = name + "_";
+      bool used = false;
+      for (auto* connection : connections) {
+        if (connection->source_name == name || connection->destination_name.compare(0, prefix.size(), prefix) == 0) {
+          used = true;
+          break;
+        }
+      }
+      if (restore_controls && !used) {
+        for (const auto& control : controls) {
+          if (control.first.compare(0, prefix.size(), prefix) != 0) continue;
+          float value = control.second->value();
+          float initial = vital::Parameters::getDetails(control.first).default_value;
+          if (std::abs(value - initial) > 0.00001f) { used = true; break; }
+        }
+      }
+      if (used) {
+        source_order_.push_back(button);
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+void ModulationInterface::layoutSourceTabs() {''')
+body(p, "void ModulationInterface::layoutSourceTabs()", '''
+  ModulationTabSelector* selectors[] = {envelope_tab_selector_.get(), lfo_tab_selector_.get(),
+                                        random_tab_selector_.get()};
+  const int capacities[] = {vital::kNumEnvelopes, vital::kNumLfos, vital::kNumRandomLfos};
+  const char* add_names[] = {"+ ENV", "+ LFO", "+ RAND"};
+  const char* full_names[] = {"ENV FULL", "LFO FULL", "RAND FULL"};
+  for (int g = 0; g < 3; ++g) {
+    int count = 0;
+    for (int i = 0; i < capacities[g]; ++i) {
+      auto* button = selectors[g]->getButton(i);
+      bool visible = std::find(source_order_.begin(), source_order_.end(), button) != source_order_.end();
+      button->setVisible(visible);
+      if (auto* editor = editorForSource(button)) editor->setVisible(visible);
+      if (visible) ++count;
+    }
+    bool available = count < capacities[g];
+    add_modulator_[g]->setEnabled(available);
+    add_modulator_[g]->setText(available ? add_names[g] : full_names[g]);
+  }
+  int y = 0;
+  int width = source_viewport_.getWidth();
+  int position = source_viewport_.getViewPositionY();
+  for (auto* button : source_order_) {
+    button->setBounds(0, y, width, std::max(1, source_tab_height_ - 1));
+    y += source_tab_height_;
+  }
+  source_content_.setSize(width, std::max(y, source_viewport_.getHeight()));
+  source_scroll_->setRangeLimits(0, source_content_.getHeight(), dontSendNotification);
+  source_viewport_.setViewPosition(0, position);
+  source_scroll_->setCurrentRange(source_viewport_.getViewPositionY(), source_viewport_.getHeight(), dontSendNotification);
+''')
+body(p, "void ModulationInterface::moveSourceTab(ModulationButton* button, int direction)", '''
+  auto it = std::find(source_order_.begin(), source_order_.end(), button);
+  if (it == source_order_.end()) return;
+  int index = static_cast<int>(it - source_order_.begin());
+  int target = index + direction;
+  if (target < 0 || target >= static_cast<int>(source_order_.size())) return;
+  std::swap(source_order_[index], source_order_[target]);
+  resized();
+  sourceListScrolled(source_viewport_.getViewPositionY());
+  rackScrolled(rack_viewport_.getViewPositionY());
+''')
+body(p, "void ModulationInterface::checkNumShown()", '''
+  if (!laying_out_ && revealUsedSources(false)) {
+    resized();
+    sourceListScrolled(source_viewport_.getViewPositionY());
+    rackScrolled(rack_viewport_.getViewPositionY());
+  }
+  keyboard_modulations_top_->checkNumShown(true);
+  keyboard_modulations_bottom_->checkNumShown(true);
+''')
+body(p, "void ModulationInterface::modulationSelected(ModulationTabSelector* selector, int index)", '''
+  if (selector != envelope_tab_selector_.get() && selector != lfo_tab_selector_.get() &&
+      selector != random_tab_selector_.get()) return;
+  auto* button = selector->getButton(index);
+  if (std::find(source_order_.begin(), source_order_.end(), button) == source_order_.end()) return;
+  for (auto* other : source_order_) other->select(other == button);
+  if (auto* editor = editorForSource(button)) {
+    rack_viewport_.setViewPosition(0, std::max(0, editor->getY() - editor_heading_height_));
+    rackScrolled(rack_viewport_.getViewPositionY());
+  }
+''')
+
+
 # Dynamic engine milestone 1: separate stable host parameter identities from
 # the audio-thread execution graph. Capacity remains bounded; the plan is
 # recomputed from live controls at each polyphonic processing block.
