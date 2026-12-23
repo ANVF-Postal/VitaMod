@@ -2101,14 +2101,196 @@ replace(p, """  int action_x = 0;
 
 # Modular authoring model: shared, independent of the real-time audio thread.
 # The graph is not yet the DSP routing authority; native tests cover its contract.
-for filename in ("modular_patch_graph.h", "modular_patch_graph_test.h", "modular_patch_codec.h"):
+for filename in ("modular_patch_graph.h", "modular_patch_graph_test.h", "modular_patch_codec.h",
+                 "modular_audio_plan.h", "modular_audio_plan_test.h"):
     write("src/synthesis/modules/" + filename,
           (Path(__file__).resolve().parent / "modular" / filename).read_text(encoding="utf-8"))
+
+# Milestone 2: compiled, bounded audio routing for the existing DSP slots.
+# A single atomic routing word is latched by SoundEngine at the block boundary,
+# then all voice clones read the same immutable plan for that block.
+p = "src/synthesis/synth_engine/sound_engine.h"
+replace(p, '#include "note_handler.h"', '#include "note_handler.h"\n#include <atomic>\n#include <cstdint>')
+replace(p, '      void checkOversampling();', '''      void checkOversampling();
+      void setModularAudioRouting(uint64_t plan) {
+        pending_audio_routing_.store(plan, std::memory_order_release);
+      }''')
+replace(p, '      SynthVoiceHandler* voice_handler_;', '''      std::atomic<uint64_t> pending_audio_routing_{0};
+      uint64_t active_audio_routing_ = 0;
+      SynthVoiceHandler* voice_handler_;''')
+p = "src/synthesis/synth_engine/sound_engine.cpp"
+replace(p, 'new SynthVoiceHandler(beats_per_second_clamped->output())',
+           'new SynthVoiceHandler(beats_per_second_clamped->output(), &active_audio_routing_)')
+replace(p, '    FloatVectorOperations::disableDenormalisedNumberSupport();',
+           '''    active_audio_routing_ = pending_audio_routing_.load(std::memory_order_acquire);
+    FloatVectorOperations::disableDenormalisedNumberSupport();''')
+
+p = "src/synthesis/modules/synth_voice_handler.h"
+replace(p, 'SynthVoiceHandler(Output* beats_per_second);',
+           'SynthVoiceHandler(Output* beats_per_second, const uint64_t* audio_routing = nullptr);')
+replace(p, '      ProducersModule* producers_;', '''      const uint64_t* audio_routing_;
+      ProducersModule* producers_;''')
+p = "src/synthesis/modules/synth_voice_handler.cpp"
+replace(p, 'SynthVoiceHandler::SynthVoiceHandler(Output* beats_per_second) :',
+           'SynthVoiceHandler::SynthVoiceHandler(Output* beats_per_second, const uint64_t* audio_routing) :')
+replace(p, 'VoiceHandler(0, kMaxPolyphony), producers_(nullptr)',
+           'VoiceHandler(0, kMaxPolyphony), audio_routing_(audio_routing), producers_(nullptr)')
+replace(p, '    producers_ = new ProducersModule();',
+           '    producers_ = new ProducersModule();\n    producers_->setAudioRouting(audio_routing_);')
+replace(p, '    filters_module_ = new FiltersModule();',
+           '    filters_module_ = new FiltersModule();\n    filters_module_->setAudioRouting(audio_routing_);')
+replace(p, '    direct_output_->plug(producers_->output(ProducersModule::kDirectOut), 0);',
+           '''    Add* direct_sum = new Add();
+    direct_sum->plug(producers_->output(ProducersModule::kDirectOut), 0);
+    direct_sum->plug(filters_module_->output(FiltersModule::kDirectOut), 1);
+    direct_output_->plug(direct_sum, 0);''')
+replace(p, '    addProcessor(direct_output_);', '    addProcessor(direct_sum);\n    addProcessor(direct_output_);')
+
+p = "src/synthesis/modules/producers_module.h"
+replace(p, '#include "sample_module.h"', '#include "sample_module.h"\n#include <cstdint>')
+replace(p, '      void init() override;', '''      void init() override;
+      void setAudioRouting(const uint64_t* plan) { audio_routing_ = plan; }''')
+replace(p, '      OscillatorModule* oscillators_[kNumOscillators];', '''      const uint64_t* audio_routing_ = nullptr;
+      OscillatorModule* oscillators_[kNumOscillators];''')
+p = "src/synthesis/modules/producers_module.cpp"
+replace(p, '#include "oscillator_execution_plan.h"', '#include "oscillator_execution_plan.h"\n#include "modular_audio_plan.h"')
+replace(p, '    bool filter1_on = isFilter1On();', '''    vita_mod::AudioPlan routing;
+    if (audio_routing_) routing.word = *audio_routing_;
+    static_assert(kNumOscillators == vita_mod::AudioPlan::kOscillators, "Update modular audio slot map");
+    if (routing.explicitRouting()) {
+      auto route = [&](uint8_t destinations, const poly_float* buffer) {
+        using R = vita_mod::AudioPlan;
+        if (destinations & R::kFilter1) utils::addBuffers(filter1_output, filter1_output, buffer, num_samples);
+        if (destinations & R::kFilter2) utils::addBuffers(filter2_output, filter2_output, buffer, num_samples);
+        if (destinations & R::kEffects) utils::addBuffers(raw_output, raw_output, buffer, num_samples);
+        if (destinations & R::kMaster) utils::addBuffers(direct_output, direct_output, buffer, num_samples);
+      };
+      for (int i = 0; i < kNumOscillators; ++i)
+        if (plan.runs[i]) route(routing.generator(i), oscillators_[i]->output(OscillatorModule::kLevelled)->buffer);
+      route(routing.generator(kNumOscillators), sampler_->output(SampleModule::kLevelled)->buffer);
+      return;
+    }
+    // Legacy presets and DAW destination automation retain the exact old paths.
+    bool filter1_on = isFilter1On();''')
+
+p = "src/synthesis/modules/filters_module.h"
+replace(p, '#include "filter_module.h"', '#include "filter_module.h"\n#include <cstdint>')
+replace(p, '      FiltersModule();', '''      enum { kEffectsOut, kDirectOut, kNumOutputs };
+      FiltersModule();''')
+replace(p, '      void processParallel(int num_samples);', '''      void processParallel(int num_samples);
+      void processExplicit(int num_samples, uint64_t word);
+      void setAudioRouting(const uint64_t* plan) { audio_routing_ = plan; }''')
+replace(p, '      FilterModule* filter_1_;', '''      const uint64_t* audio_routing_ = nullptr;
+      FilterModule* filter_1_;''')
+p = "src/synthesis/modules/filters_module.cpp"
+replace(p, '#include "filter_module.h"', '#include "filter_module.h"\n#include "modular_audio_plan.h"')
+replace(p, 'FiltersModule::FiltersModule() : SynthModule(kNumInputs, 1)',
+           'FiltersModule::FiltersModule() : SynthModule(kNumInputs, kNumOutputs)')
+replace(p, '  void FiltersModule::process(int num_samples) {', '''  void FiltersModule::processExplicit(int num_samples, uint64_t word) {
+    using R = vita_mod::AudioPlan;
+    R routing; routing.word = word;
+    Output* inputs[2] = {filter_1_input_.get(), filter_2_input_.get()};
+    FilterModule* modules[2] = {filter_1_, filter_2_};
+    for (int i = 0; i < 2; ++i) {
+      inputs[i]->buffer = inputs[i]->owned_buffer.get();
+      utils::copyBuffer(inputs[i]->buffer, input(i == 0 ? kFilter1Input : kFilter2Input)->source->buffer, num_samples);
+    }
+    auto* effects = output(kEffectsOut)->buffer;
+    auto* direct = output(kDirectOut)->buffer;
+    utils::zeroBuffer(effects, num_samples);
+    // The plan compiler rejects cycles; only two existing physical filter cores
+    // are bound in this milestone. A disabled or absent core passes input through.
+    int first = routing.reverseFilters() ? 1 : 0;
+    for (int step = 0; step < 2; ++step) {
+      int i = step == 0 ? first : 1 - first;
+      uint8_t destinations = routing.filter(i);
+      if (!destinations) continue;
+      getLocalProcessor(modules[i])->process(num_samples);
+      const auto* buffer = modules[i]->isOn() ? modules[i]->output()->buffer : inputs[i]->buffer;
+      if (destinations & R::kFilter1) utils::addBuffers(inputs[0]->buffer, inputs[0]->buffer, buffer, num_samples);
+      if (destinations & R::kFilter2) utils::addBuffers(inputs[1]->buffer, inputs[1]->buffer, buffer, num_samples);
+      if (destinations & R::kEffects) utils::addBuffers(effects, effects, buffer, num_samples);
+      if (destinations & R::kMaster) utils::addBuffers(direct, direct, buffer, num_samples);
+    }
+  }
+
+  void FiltersModule::process(int num_samples) {
+    utils::zeroBuffer(output(kDirectOut)->buffer, num_samples);
+    if (audio_routing_ && (*audio_routing_ & vita_mod::AudioPlan::kExplicit)) {
+      processExplicit(num_samples, *audio_routing_);
+      return;
+    }''')
+
+# Store explicit routing in the same preset/DAW state as the legacy controls.
+# Legacy states omit the field; their automation remains unchanged.
+p = "src/common/synth_base.h"
+replace(p, '#include "synth_constants.h"', '#include "synth_constants.h"\n#include "modular_patch_graph.h"')
+replace(p, '    void loadInitPreset();', '''    void loadInitPreset();
+    bool setModularAudioGraph(const vita_mod::GraphState& graph);
+    bool getModularAudioGraph(vita_mod::GraphState& graph) const;
+    void clearModularAudioGraph();''')
+replace(p, '    std::map<std::string, String> save_info_;', '''    mutable CriticalSection modular_graph_lock_;
+    vita_mod::GraphState modular_audio_graph_;
+    bool modular_audio_enabled_ = false;
+    std::map<std::string, String> save_info_;''')
+p = "src/common/synth_base.cpp"
+replace(p, '#include "sound_engine.h"', '#include "sound_engine.h"\n#include "modular_audio_plan.h"')
+replace(p, 'void SynthBase::initEngine() {', '''bool SynthBase::setModularAudioGraph(const vita_mod::GraphState& graph) {
+  vita_mod::AudioPlan compiled;
+  if (!vita_mod::compileAudioPlan(graph, compiled)) return false;
+  const ScopedLock lock(modular_graph_lock_);
+  modular_audio_graph_ = graph;
+  modular_audio_enabled_ = true;
+  engine_->setModularAudioRouting(compiled.word);
+  return true;
+}
+
+bool SynthBase::getModularAudioGraph(vita_mod::GraphState& graph) const {
+  const ScopedLock lock(modular_graph_lock_);
+  if (!modular_audio_enabled_) return false;
+  graph = modular_audio_graph_;
+  return true;
+}
+
+void SynthBase::clearModularAudioGraph() {
+  const ScopedLock lock(modular_graph_lock_);
+  modular_audio_enabled_ = false;
+  modular_audio_graph_ = vita_mod::GraphState{};
+  engine_->setModularAudioRouting(0);
+}
+
+void SynthBase::initEngine() {
+  clearModularAudioGraph();''')
+p = "src/common/load_save.cpp"
+replace(p, '#include "synth_oscillator.h"', '#include "synth_oscillator.h"\n#include "modular_audio_plan.h"\n#include "modular_patch_codec.h"')
+replace(p, '  data["settings"] = settings_data;\n  return data;', '''  data["settings"] = settings_data;
+  vita_mod::GraphState graph;
+  if (synth->getModularAudioGraph(graph))
+    data["vitamod_audio_graph"] = vita_mod::encodePatchGraph<json>(graph);
+  return data;''')
+replace(p, '  int compare_versions = compareVersionStrings(version, ProjectInfo::versionString);', '''  // Validate the entire explicit graph before changing parameters or audio.
+  vita_mod::PatchGraph patch;
+  bool has_graph = data.count("vitamod_audio_graph") != 0;
+  if (has_graph) {
+    vita_mod::AudioPlan plan;
+    if (!vita_mod::decodePatchGraph(data["vitamod_audio_graph"], patch) ||
+        !vita_mod::compileAudioPlan(patch.state(), plan))
+      return false;
+  }
+  int compare_versions = compareVersionStrings(version, ProjectInfo::versionString);''')
+replace(p, '  synth->checkOversampling();\n  \n  return true;', '''  synth->checkOversampling();
+  if (has_graph) {
+    if (!synth->setModularAudioGraph(patch.state())) return false;
+  }
+  else synth->clearModularAudioGraph();
+
+  return true;''')
+
 
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
 p = "src/standalone/main.cpp"
-replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "modular_patch_graph_test.h"\n#include "modular_patch_codec.h"\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
+replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "modular_patch_graph_test.h"\n#include "modular_patch_codec.h"\n#include "modular_audio_plan_test.h"\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
 replace(p, '      else if (command.contains(" --help ") || command.contains(" -h ")) {',
         '''      else if (command.contains(" --rack-test ")) {
         struct RackTestSynth : HeadlessSynth {
@@ -2120,6 +2302,8 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
         auto& controls = synth.getControls();
         bool graph_ok = vita_mod::modularPatchGraphSelfTest();
         bool codec_ok = vita_mod::modularPatchCodecSelfTest<json>();
+        bool audio_plan_ok = vita_mod::modularAudioPlanSelfTest();
+        std::cout << "Compiled modular audio plan: " << (audio_plan_ok ? "passed" : "failed") << newLine;
         std::cout << "Modular patch graph: " << (graph_ok ? "passed" : "failed") << newLine;
         std::cout << "Modular patch snapshot codec: " << (codec_ok ? "passed" : "failed") << newLine;
         bool planner_ok = vital::oscillatorExecutionPlanSelfTest();
@@ -2283,8 +2467,107 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
                     << ", recovered: " << recovered << ", absent source: " << absent_source << newLine;
           std::cout << "OSC4 peak: " << audible << ", removed: " << muted
                     << ", filter: " << filtered << ", bypass: " << bypassed << newLine;
+          // Exercise the actual compiled audio graph through existing per-voice
+          // DSP cores and the separate master/FX buses, not just the planner.
+          synth.loadInitPreset();
+          controls["sample_on"]->set(0.0f);
+          for (int i = 1; i <= vital::kNumOscillators; ++i) {
+            std::string prefix = "osc_" + std::to_string(i);
+            controls[prefix + "_on"]->set(i == 8 ? 1.0f : 0.0f);
+            controls[prefix + "_rack_present"]->set(i == 8 ? 1.0f : 0.0f);
+            controls[prefix + "_destination"]->set((float)vital::constants::kEffects);
+            controls[prefix + "_level"]->set(0.5f);
+          }
+          using namespace vita_mod;
+          using K = Kind; using S = Scope; using P = PortKind;
+          PatchGraph patch;
+          auto source = patch.add(testModule(K::Oscillator,S::Voice,"OSC 8","generators","osc_8",{{"out",P::AudioOut}}));
+          auto a = patch.add(testModule(K::Filter,S::Voice,"A","filters","filter_1",{{"in",P::AudioIn},{"out",P::AudioOut}}));
+          auto b = patch.add(testModule(K::Filter,S::Voice,"B","filters","filter_2",{{"in",P::AudioIn},{"out",P::AudioOut}}));
+          auto master = patch.add(testModule(K::Master,S::Global,"OUT","destinations","",{{"in",P::AudioIn}}));
+          auto fx = patch.add(testModule(K::FxLane,S::Global,"FX 1","destinations","",{{"in",P::AudioIn},{"out",P::AudioOut}}));
+          auto edge = [](ModuleId from, ModuleId to) { return Cable{{from,"out"},{to,"in"},1.f}; };
+          bool routing_ok = patch.connect(edge(fx,master)) && patch.connect(edge(source,master)) &&
+                            synth.setModularAudioGraph(patch.state());
+          float direct_peak = renderPeak();
+          routing_ok = routing_ok && patch.disconnect(edge(source,master)) && synth.setModularAudioGraph(patch.state());
+          float no_cable_peak = renderPeak();
+          routing_ok = routing_ok && patch.connect(edge(source,fx)) && synth.setModularAudioGraph(patch.state());
+          float fx_peak = renderPeak();
+          // Explicit routes can change during the same note without allocating
+          // inside render. Destination automation remains a legacy-only feature.
+          engine->allSoundsOff();
+          engine->noteOn(60, 0.7f, 0, 0);
+          float live_fx = livePeak();
+          routing_ok = routing_ok && patch.disconnect(edge(source,fx)) && synth.setModularAudioGraph(patch.state());
+          float live_no_cable = livePeak();
+          routing_ok = routing_ok && patch.connect(edge(source,master)) && synth.setModularAudioGraph(patch.state());
+          float live_direct = livePeak();
+          // A simultaneous FX and direct route should increase level, not replace
+          // the other connection. With FX bypassed these signals are coherent.
+          routing_ok = routing_ok && patch.connect(edge(source,fx)) && synth.setModularAudioGraph(patch.state());
+          float fanout = livePeak();
+          engine->allSoundsOff();
+
+          // Route real audio through both physical filters in each direction.
+          // Leave their legacy destination switches unrelated to the patch.
+          routing_ok = routing_ok && patch.disconnect(edge(source,master)) && patch.disconnect(edge(source,fx)) &&
+                       patch.connect(edge(source,a)) && patch.connect(edge(a,b)) && patch.connect(edge(b,master));
+          for (int i=1;i<=2;++i) {
+            std::string prefix="filter_"+std::to_string(i);
+            controls[prefix+"_rack_present"]->set(1.f);
+            controls[prefix+"_on"]->set(1.f);
+          }
+          routing_ok = routing_ok && synth.setModularAudioGraph(patch.state());
+          float serial = renderPeak();
+          controls["filter_1_on"]->set(0.f);
+          controls["filter_2_on"]->set(0.f);
+          float graph_bypass = renderPeak();
+          controls["filter_1_on"]->set(1.f);
+          controls["filter_2_on"]->set(1.f);
+          routing_ok = routing_ok && patch.reorder(b,0,ReorderPolicy::FollowSerialOrder)==EditResult::Changed &&
+                       synth.setModularAudioGraph(patch.state());
+          float reverse = renderPeak();
+
+          // Real serialized patch restoration, including malformed graph rollback.
+          synth.setPresetName("Modular Routing Demo");
+          auto graph_state = synth.saveToJson();
+          if (command.contains(" --write-modular-demo ")) {
+            File demo = File::getCurrentWorkingDirectory().getChildFile("VitaMod-Modular-Routing-Demo.vital");
+            routing_ok = routing_ok && demo.replaceWithText(graph_state.dump());
+          }
+          synth.clearModularAudioGraph();
+          bool graph_restored = synth.loadFromJson(graph_state);
+          GraphState saved_graph;
+          routing_ok = routing_ok && graph_restored && synth.getModularAudioGraph(saved_graph) &&
+                       encodePatchGraph<json>(saved_graph)==graph_state["vitamod_audio_graph"] && renderPeak()>0.05f;
+          auto malformed = graph_state;
+          malformed["vitamod_audio_graph"]["schema"]=99;
+          bool malformed_rejected = !synth.loadFromJson(malformed);
+          routing_ok = routing_ok && malformed_rejected && synth.getModularAudioGraph(saved_graph) &&
+                       encodePatchGraph<json>(saved_graph)==graph_state["vitamod_audio_graph"];
+          // A graph-free 1.2.0 preset restores legacy destination authority.
+          auto old_graph_state=graph_state;
+          old_graph_state.erase("vitamod_audio_graph");
+          old_graph_state["synth_version"]="1.2.0";
+          routing_ok = routing_ok && synth.loadFromJson(old_graph_state) &&
+                       !synth.getModularAudioGraph(saved_graph) && renderPeak()>0.05f;
+          routing_ok = routing_ok && synth.setModularAudioGraph(patch.state());
+          synth.loadInitPreset();
+          routing_ok = routing_ok && !synth.getModularAudioGraph(saved_graph);
+          routing_ok = routing_ok && direct_peak>0.05f && no_cable_peak>=0.f && no_cable_peak<0.001f &&
+                       fx_peak>0.05f && live_fx>0.0001f && live_no_cable>=0.f && live_no_cable<0.001f &&
+                       live_direct>0.0001f && fanout>live_direct*1.5f &&
+                       serial>0.05f && graph_bypass>0.05f && reverse>0.05f;
+          std::cout << "Modular routing direct/empty/FX: " << direct_peak << ", " << no_cable_peak << ", " << fx_peak << newLine;
+          std::cout << "Modular routing live FX/empty/direct/fanout: " << live_fx << ", " << live_no_cable
+                    << ", " << live_direct << ", " << fanout << newLine;
+          std::cout << "Modular filter routing forward/bypass/reverse: " << serial << ", " << graph_bypass << ", " << reverse << newLine;
+          std::cout << "Modular routing preset round-trip: " << (graph_restored && malformed_rejected ? "passed" : "failed") << newLine;
+          std::cout << "Modular DSP routing: " << (routing_ok ? "passed" : "failed") << newLine;
+          ok = ok && routing_ok;
         }
-        ok = ok && planner_ok && graph_ok && codec_ok;
+        ok = ok && planner_ok && graph_ok && codec_ok && audio_plan_ok;
         std::cout << (ok ? "VitaMod rack self-test passed" : "VitaMod rack self-test failed") << newLine;
         setApplicationReturnValue(ok ? 0 : 1);
         quit();
@@ -2299,7 +2582,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.2.0").replace("0x10006", "0x10200").replace("1,0,6,0", "1,2,0,0"))
+    write(p, s.replace("1.0.6", "1.3.0").replace("0x10006", "0x10300").replace("1,0,6,0", "1,3,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:
