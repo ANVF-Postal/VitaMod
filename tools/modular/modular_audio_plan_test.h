@@ -7,7 +7,7 @@ namespace vita_mod {
 inline bool modularAudioPlanSelfTest() {
   using K=Kind; using S=Scope; using P=PortKind;
   PatchGraph g;
-  auto o=g.add(testModule(K::Oscillator,S::Voice,"OSC 8","generators","osc_8",{{"out",P::AudioOut},{"pitch",P::Parameter,true}}));
+  auto o=g.add(testModule(K::Oscillator,S::Voice,"OSC 8","generators","osc_8",{{"out",P::AudioOut},{"warp",P::Parameter,true}}));
   auto smp=g.add(testModule(K::Sampler,S::Voice,"Sampler","generators","sample",{{"out",P::AudioOut}}));
   auto f1=g.add(testModule(K::Filter,S::Voice,"F1","filters","filter_1",{{"in",P::AudioIn},{"out",P::AudioOut}}));
   auto f2=g.add(testModule(K::Filter,S::Voice,"F2","filters","filter_2",{{"in",P::AudioIn},{"out",P::AudioOut}}));
@@ -25,7 +25,7 @@ inline bool modularAudioPlanSelfTest() {
   // Reject unsupported module and modulation without altering the old compiled plan.
   auto bad=g.add(testModule(K::Oscillator,S::Voice,"OSC 9","generators","osc_9",{{"out",P::AudioOut}}));
   if(!bad || compileAudioPlan(g.state(),plan) || !(plan==saved) || !g.undo()) return false;
-  if(!g.connect({{smp,"out"},{o,"pitch"},.5f}) || compileAudioPlan(g.state(),plan) ||
+  if(!g.connect({{smp,"out"},{o,"warp"},.5f}) || compileAudioPlan(g.state(),plan) ||
       !(plan==saved) || !g.undo()) return false;
   // Empty graph explicitly mutes all generator routes, but still has master.
   PatchGraph empty;

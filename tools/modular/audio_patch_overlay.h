@@ -16,6 +16,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     String label; // only permanent destination jacks need text
     float parameter_radius=0.f; // knob target, not a physical jack
     Rectangle<int> clip;
+    Rectangle<int> parameter_text;
   };
   struct DepthTarget {
     vita_mod::Cable cable;
@@ -30,7 +31,8 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       float r=jack->parameter_radius;
       int size=jlimit(12,27,int(std::round(r*0.88f)));
       if(jack->clip.getWidth()<size || jack->clip.getHeight()<size) return false;
-      int x=jlimit(jack->clip.getX(),jack->clip.getRight()-size,int(std::round(jack->position.x+r*0.78f)));
+      int right=jack->parameter_text.isEmpty()?int(std::round(jack->position.x+r*.78f)):jack->parameter_text.getRight()-2;
+      int x=jlimit(jack->clip.getX(),jack->clip.getRight()-size,right);
       int y=jlimit(jack->clip.getY(),jack->clip.getBottom()-size,int(std::round(jack->position.y-r*0.75f-size*0.5f)));
       target.cable=c; target.bounds={x,y,size,size};
       auto* source=find(c.from); target.color=source?source->color:jack->color;
@@ -40,7 +42,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
   }
   bool depthTargetAt(Point<float> pos,DepthTarget& target) const {
     for(const auto& jack:jacks_) if(jack.visible && jack.parameter_radius>0.f &&
-       jack.position.getDistanceFrom(pos)<=jack.parameter_radius+3.f &&
+       (jack.parameter_text.isEmpty()?jack.position.getDistanceFrom(pos)<=jack.parameter_radius+3.f:jack.parameter_text.expanded(3).contains(pos.roundToInt())) &&
        depthTargetFor(jack.endpoint,target)) return true;
     return false;
   }
@@ -115,7 +117,9 @@ class AudioPatchOverlay : public OpenGlImageComponent {
           if(auto* source=find(c.from)) color=source->color;
         float radius=j.parameter_radius;
         g.setColour(color.withAlpha(valid?1.f:0.75f));
-        g.drawEllipse(Rectangle<float>(j.position.x-radius,j.position.y-radius,2*radius,2*radius),2.f);
+        if(j.parameter_text.isEmpty())
+          g.drawEllipse(Rectangle<float>(j.position.x-radius,j.position.y-radius,2*radius,2*radius),2.f);
+        else g.drawRoundedRectangle(j.parameter_text.toFloat(),3.f,2.f);
         continue;
       }
       float r=valid||selected?7.f:5.5f;
@@ -211,7 +215,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     return nullptr;
   }
   const Jack* jackAt(Point<float> point) const {
-    for(const auto& j:jacks_) if(j.visible && j.position.getDistanceFrom(point)<=std::max(10.f,j.parameter_radius)) return &j;
+    for(const auto& j:jacks_) if(j.visible && (j.parameter_text.isEmpty()?j.position.getDistanceFrom(point)<=std::max(10.f,j.parameter_radius):j.parameter_text.contains(point.roundToInt()))) return &j;
     return nullptr;
   }
   bool isAllowed(const vita_mod::Endpoint& e) const {
@@ -224,6 +228,12 @@ class AudioPatchOverlay : public OpenGlImageComponent {
   }
   static Point<float> ringEndpoint(const Jack& source,const Jack& target) {
     if(target.parameter_radius<=0.f || !target.visible) return target.position;
+    if(!target.parameter_text.isEmpty()) {
+      auto d=source.position-target.position;
+      float sx=std::abs(d.x)>0.001f?target.parameter_text.getWidth()*.5f/std::abs(d.x):1e6f;
+      float sy=std::abs(d.y)>0.001f?target.parameter_text.getHeight()*.5f/std::abs(d.y):1e6f;
+      return target.position+d*std::min(sx,sy);
+    }
     auto point=vita_mod::cableRingEndpoint({source.position.x,source.position.y},
         {{target.position.x,target.position.y},target.parameter_radius});
     return {point.x,point.y};

@@ -38,9 +38,11 @@ void SynthesisInterface::refreshPatchMode() {
   // destination without changing existing IDs, cable data or routing.
   bool upgraded=false;
   for(auto& m:state.modules) if(m.kind==vita_mod::Kind::Oscillator) {
-    bool has_level=false;
-    for(const auto& p:m.ports) if(p.key=="level") has_level=true;
-    if(!has_level) { m.ports.push_back({"level",vita_mod::PortKind::Parameter,true}); upgraded=true; }
+    for(const auto* key:{"level","pitch","phase"}) {
+      bool present=false;
+      for(const auto& p:m.ports) if(p.key==key) present=true;
+      if(!present) { m.ports.push_back({key,vita_mod::PortKind::Parameter,true}); upgraded=true; }
+    }
   }
   vita_mod::PatchGraph graph;
   if(!graph.load(state)) return;
@@ -130,19 +132,27 @@ void SynthesisInterface::showPatchContext(Point<int> point, std::vector<vita_mod
     for(const auto& m:visible_patch_.modules) if(m.id==id) return m.name;
     return std::string("Module");
   };
-  PopupItems options;
-  for(size_t i=0;i<matches.size();++i)
-    options.addItem(int(i+1),"Disconnect "+name(matches[i].from.module)+" > "+name(matches[i].to.module));
+  matches.erase(std::remove_if(matches.begin(),matches.end(),[&](const vita_mod::Cable& c) {
+    return vita_mod::fixedAudioCable(visible_patch_,c);
+  }),matches.end());
   if(matches.empty()) return;
+  PopupItems options;
+  options.addItem(10000,"Disconnect all");
+  for(size_t i=0;i<matches.size();++i) {
+    std::string label=name(matches[i].from.module)+" > "+name(matches[i].to.module);
+    if(matches[i].to.port=="level" || matches[i].to.port=="pitch" || matches[i].to.port=="phase")
+      label+=" ("+matches[i].to.port+")";
+    options.addItem(int(i+1),"Disconnect "+label);
+  }
   unsigned revision=patch_revision_;
   showPopupSelector(this,point,options,[this,matches,revision](int selection) {
     if(revision!=patch_revision_ || selection<=0) return;
-    if(size_t(selection)>matches.size()) return;
+    if(selection!=10000 && size_t(selection)>matches.size()) return;
     auto* gui=findParentComponentOfClass<SynthGuiInterface>();
     vita_mod::GraphState state;
     vita_mod::PatchGraph graph;
     if(gui && gui->getSynth()->getModularAudioGraph(state) && graph.load(state) &&
-       graph.disconnect(matches[size_t(selection-1)]))
+       vita_mod::disconnectAudioCables(graph,selection==10000?matches:std::vector<vita_mod::Cable>{matches[size_t(selection-1)]}))
       publishPatch(graph.state());
   });
 }
@@ -165,14 +175,14 @@ void SynthesisInterface::refreshPatchOverlay() {
   if(!patch_overlay_ || !patch_mode_ || laying_out_ || getWidth()<=0 || getHeight()<=0) return;
   using namespace vita_mod;
   std::vector<AudioPatchOverlay::Jack> jacks;
-  auto add=[&](ModuleId id, bool input, Point<int> p, Rectangle<int> clip, Colour color, String label=String(), float radius=0.f) {
+  auto add=[&](ModuleId id, bool input, Point<int> p, Rectangle<int> clip, Colour color, String label=String(), float radius=0.f, std::string parameter="", Rectangle<int> text={}) {
     if(!id || clip.getWidth()<=0 || clip.getHeight()<=0) return;
-    Endpoint e=audioEndpoint(visible_patch_,id,radius>0.f?PortKind::Parameter:(input?PortKind::AudioIn:PortKind::AudioOut));
+    Endpoint e=parameter.empty()?audioEndpoint(visible_patch_,id,input?PortKind::AudioIn:PortKind::AudioOut):parameterEndpoint(visible_patch_,id,parameter);
     if(!e.module) return;
     bool visible=clip.reduced(3).contains(p);
     Point<float> pos(float(jlimit(clip.getX()+3,std::max(clip.getX()+3,clip.getRight()-4),p.x)),
                      float(jlimit(clip.getY()+3,std::max(clip.getY()+3,clip.getBottom()-4),p.y)));
-    jacks.push_back({e,pos,input,visible,color,label,radius,clip});
+    jacks.push_back({e,pos,input,visible,color,label,radius,clip,text});
   };
   auto purple=Colour(0xffaf8af4), gold=Colour(0xffffb13c), neutral=Colour(0xffb6c0c3);
   for(int i=0;i<vital::kNumOscillators;++i) {
@@ -183,7 +193,13 @@ void SynthesisInterface::refreshPatchOverlay() {
       auto level=editor->audioLevelBounds();
       float radius=0.5f*std::min(level.getWidth(),level.getHeight());
       if(radius>0.f)
-        add(id,true,getLocalPoint(editor,level.getCentre()),generator_viewport_.getBounds(),purple,String(),radius);
+        add(id,true,getLocalPoint(editor,level.getCentre()),generator_viewport_.getBounds(),purple,String(),radius,"level");
+      for(const auto& item:{std::make_pair(std::string("pitch"),editor->audioPitchBounds()),
+                            std::make_pair(std::string("phase"),editor->audioPhaseBounds())}) {
+        auto bounds=getLocalArea(editor,item.second).reduced(2);
+        float half=0.5f*std::min(bounds.getWidth(),bounds.getHeight());
+        if(half>0.f) add(id,true,bounds.getCentre(),generator_viewport_.getBounds(),purple,String(),half,item.first,bounds);
+      }
     }
   }
   if(sample_section_ && sample_section_->isVisible() && generator_content_.isParentOf(sample_section_.get()))
@@ -272,7 +288,7 @@ void SynthesisInterface::timerCallback() {
     patch_depth_dial_->showDial(true);
     patch_depth_dial_->toFront(false);
   }
-  patch_depth_dial_->setTooltip("Audio-rate depth: "+String(int(std::round(target.cable.amount*100.f)))+"%");
+  patch_depth_dial_->setTooltip(String(target.cable.to.port)+": "+String(int(std::round(target.cable.amount*100.f)))+"%");
 }
 
 void SynthesisInterface::setPatchDepth(float depth) {
@@ -282,7 +298,7 @@ void SynthesisInterface::setPatchDepth(float depth) {
   if(gui && gui->getSynth()->getModularAudioGraph(state) && graph.load(state) &&
      graph.setDepth(depth_cable_.from,depth_cable_.to,depth) && publishPatch(graph.state())) {
     depth_cable_.amount=depth;
-    patch_depth_dial_->setTooltip("Audio-rate depth: "+String(int(std::round(depth*100.f)))+"%");
+    patch_depth_dial_->setTooltip(String(depth_cable_.to.port)+": "+String(int(std::round(depth*100.f)))+"%");
   }
 }
 void SynthesisInterface::showPatchDepthContext() {

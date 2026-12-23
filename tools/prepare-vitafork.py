@@ -2102,7 +2102,7 @@ replace(p, """  int action_x = 0;
 # Modular authoring model: shared, independent of the real-time audio thread.
 # The graph is not yet the DSP routing authority; native tests cover its contract.
 for filename in ("modular_patch_graph.h", "modular_patch_graph_test.h", "modular_patch_codec.h",
-                 "modular_audio_plan.h", "modular_audio_plan_test.h", "modular_audio_editor.h", "modular_audio_editor_test.h", "amplitude_test.h", "cable_geometry.h"):
+                 "modular_audio_plan.h", "modular_audio_plan_test.h", "modular_audio_editor.h", "modular_audio_editor_test.h", "amplitude_test.h", "cable_geometry.h", "pitch_phase_test.h"):
     write("src/synthesis/modules/" + filename,
           (Path(__file__).resolve().parent / "modular" / filename).read_text(encoding="utf-8"))
 
@@ -2730,10 +2730,77 @@ replace(p, '  patch_overlay_->setVisible(false);', '''  patch_overlay_->setVisib
   patch_depth_dial_->onContext = [this] { showPatchDepthContext(); };''')
 replace(p, 'SynthesisInterface::~SynthesisInterface() {', 'SynthesisInterface::~SynthesisInterface() {\n  stopTimer();')
 
+# Milestone 4c: independent sample-rate pitch and phase paths in oscillator DSP.
+p = "src/synthesis/producers/synth_oscillator.h"
+replace(p, '      void setFirstOscillatorOutput(Output* oscillator)', '''      void setPatchModulation(const poly_float* pitch,float semitones,const poly_float* phase,float cycles) {
+        patch_pitch_=pitch; patch_pitch_amount_=semitones;
+        patch_phase_=phase; patch_phase_amount_=cycles;
+      }
+      void setFirstOscillatorOutput(Output* oscillator)''')
+replace(p, '      std::shared_ptr<Output> phase_inc_buffer_;', '''      const poly_float* patch_pitch_=nullptr;
+      const poly_float* patch_phase_=nullptr;
+      float patch_pitch_amount_=0.f, patch_phase_amount_=0.f;
+      std::shared_ptr<Output> phase_inc_buffer_;''')
+p = "src/synthesis/producers/synth_oscillator.cpp"
+replace(p, '      poly_float shift_phase = utils::mod(phase_buffer[i]) - 0.5f;', '''      poly_float phase_control = phase_buffer[i];
+      if(patch_phase_ && patch_phase_amount_!=0.f) {
+        phase_control += utils::clamp(patch_phase_[i],-1.f,1.f)*patch_phase_amount_;
+        phase_control = utils::maskLoad(phase_control,phase_control + 1.f,poly_float::lessThan(phase_control,0.f));
+      }
+      poly_float shift_phase = utils::mod(phase_control) - 0.5f;''')
+replace(p, '      poly_float frequency = base_frequency * futils::midiOffsetToRatio(midi - base_midi);', '''      if(patch_pitch_ && patch_pitch_amount_!=0.f)
+        midi += utils::clamp(patch_pitch_[i],-1.f,1.f)*patch_pitch_amount_;
+      poly_float frequency = base_frequency * futils::midiOffsetToRatio(midi - base_midi);''')
+# With audio-rate pitch, select the conservative high-frequency wavetable
+# for this block rather than using only the final sample.
+replace(p, '    poly_float buffer_phase_inc = phase_inc_buffer_->buffer[num_samples - 1] * (1.0f / kPhaseMult);', '''    poly_float buffer_phase_inc = phase_inc_buffer_->buffer[num_samples - 1];
+    if(patch_pitch_ && patch_pitch_amount_!=0.f)
+      for(int i=0;i<num_samples-1;++i) buffer_phase_inc=utils::max(buffer_phase_inc,phase_inc_buffer_->buffer[i]);
+    buffer_phase_inc *= (1.0f / kPhaseMult);''')
+p = "src/synthesis/modules/dynamic_oscillator_processor.h"
+replace(p, '      void setFirstOscillatorOutput(Output* output)', '''      void setPatchModulation(const poly_float* pitch,float semitones,const poly_float* phase,float cycles) {
+        core()->setPatchModulation(pitch,semitones,phase,cycles);
+      }
+      void setFirstOscillatorOutput(Output* output)''')
+p = "src/synthesis/modules/oscillator_module.h"
+replace(p, '      void silence();', '''      void silence();
+      void setPatchModulation(const poly_float* pitch,float semitones,const poly_float* phase,float cycles) {
+        static_cast<DynamicOscillatorProcessor*>(getLocalProcessor(oscillator_))->setPatchModulation(pitch,semitones,phase,cycles);
+      }''')
+p = "src/synthesis/modules/oscillator_execution_plan.h"
+replace(p, '      int amplitude_dependency = -1;', '      int amplitude_dependency = -1, pitch_dependency = -1, phase_dependency = -1;')
+replace(p, '!ready(nodes[i].amplitude_dependency)) continue;', '!ready(nodes[i].amplitude_dependency) || !ready(nodes[i].pitch_dependency) ||\n              !ready(nodes[i].phase_dependency)) continue;')
+p = "src/synthesis/modules/producers_module.cpp"
+replace(p, '        nodes[i].amplitude_dependency = am_source;', '''        nodes[i].amplitude_dependency = am_source;
+      int pitch_source=routing.pitchSource(i), phase_source=routing.phaseSource(i);
+      if(routing.explicitRouting() && pitch_source>=0 && pitch_source<kNumOscillators)
+        nodes[i].pitch_dependency=pitch_source;
+      if(routing.explicitRouting() && phase_source>=0 && phase_source<kNumOscillators)
+        nodes[i].phase_dependency=phase_source;''')
+replace(p, '      getLocalProcessor(oscillators_[dest])->process(num_samples);', '''      auto signal=[&](int slot)->const poly_float* {
+        if(!routing.explicitRouting() || slot<0) return nullptr;
+        return slot==kNumOscillators ? sampler_->output(SampleModule::kLevelled)->buffer :
+                oscillators_[slot]->output(OscillatorModule::kLevelled)->buffer;
+      };
+      auto* oscillator=static_cast<OscillatorModule*>(getLocalProcessor(oscillators_[dest]));
+      oscillator->setPatchModulation(signal(routing.pitchSource(dest)),
+          routing.pitchDepth(dest)*vita_mod::AudioPlan::kPitchDepthSemitones,
+          signal(routing.phaseSource(dest)),routing.phaseDepth(dest)*vita_mod::AudioPlan::kPhaseDepthCycles);
+      oscillator->process(num_samples);''')
+p = "src/interface/editor_sections/oscillator_section.h"
+replace(p, '    Rectangle<int> audioLevelBounds() const;', '''    Rectangle<int> audioLevelBounds() const;
+    Rectangle<int> audioPitchBounds() const;
+    Rectangle<int> audioPhaseBounds() const;''')
+p = "src/interface/editor_sections/oscillator_section.cpp"
+replace(p, 'void OscillatorSection::setCableRoutingMode(bool enabled) {', '''Rectangle<int> OscillatorSection::audioPitchBounds() const { return transpose_->getBounds(); }
+Rectangle<int> OscillatorSection::audioPhaseBounds() const { return phase_->getBounds(); }
+
+void OscillatorSection::setCableRoutingMode(bool enabled) {''')
+
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
 p = "src/standalone/main.cpp"
-replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "modular_patch_graph_test.h"\n#include "modular_patch_codec.h"\n#include "modular_audio_plan_test.h"\n#include "modular_audio_editor_test.h"\n#include "amplitude_test.h"\n#include "cable_geometry.h"\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
+replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "modular_patch_graph_test.h"\n#include "modular_patch_codec.h"\n#include "modular_audio_plan_test.h"\n#include "modular_audio_editor_test.h"\n#include "amplitude_test.h"\n#include "pitch_phase_test.h"\n#include "cable_geometry.h"\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
 replace(p, '      else if (command.contains(" --help ") || command.contains(" -h ")) {',
         '''      else if (command.contains(" --rack-test ")) {
         struct RackTestSynth : HeadlessSynth {
@@ -2749,6 +2816,8 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
         bool audio_editor_ok = vita_mod::modularAudioEditorSelfTest();
         bool view_ok = vita_mod::cableGeometrySelfTest();
         bool am_plan_ok = vita_mod::amplitudeSelfTest();
+        bool pitch_phase_ok = vita_mod::pitchPhaseSelfTest();
+        std::cout << "Pitch/phase plan and bulk disconnect: " << (pitch_phase_ok ? "passed" : "failed") << newLine;
         std::cout << "Cable styles: " << (view_ok ? "passed" : "failed") << newLine;
         std::cout << "Amplitude modulation plan: " << (am_plan_ok ? "passed" : "failed") << newLine;
         std::cout << "Patch editor legacy conversion and slot edits: " << (audio_editor_ok ? "passed" : "failed") << newLine;
@@ -3161,8 +3230,57 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
                     << am_positive << ", " << am_negative << ", " << am_off << newLine;
           std::cout << "Audio-rate modulation DSP and state: " << (am_ok ? "passed" : "failed") << newLine;
           ok=ok && am_ok;
+          // Frequency/phase changes may leave peak amplitude nearly unchanged.
+          // Measure normalized first-difference energy on sustained notes, with
+          // an inaudible source two octaves above the carrier.
+          controls["osc_8_on"]->set(1.f);
+          controls["osc_8_transpose"]->set(24.f);
+          PatchGraph pm;
+          auto pm_carrier=pm.add(audioModule(Kind::Oscillator,0));
+          auto pm_source=pm.add(audioModule(Kind::Oscillator,7));
+          auto pm_out=pm.add(audioModule(Kind::Master));
+          bool pm_ok=audioConnect(pm,pm_carrier,pm_out) && synth.setModularAudioGraph(pm.state());
+          auto motion=[&]() {
+            engine->allSoundsOff(); engine->noteOn(60,.7f,0,0);
+            float settled=livePeak(); double sum=0.0, delta=0.0; float prev=0.f;
+            for(int block=0;block<128;++block) {
+              engine->process(64);
+              const auto* buffer=engine->output(0)->buffer;
+              for(int n=0;n<64;++n) {
+                float sample=buffer[n][0];
+                if(!std::isfinite(sample)) return -1.0;
+                sum+=double(sample)*sample;
+                if(block||n) { double diff=sample-prev; delta+=diff*diff; }
+                prev=sample;
+              }
+            }
+            engine->allSoundsOff();
+            return sum>1e-9 && settled>=0 ? delta/sum : -1.0;
+          };
+          double baseline=motion();
+          Cable pitch_cable{{pm_source,"out"},{pm_carrier,"pitch"},1.f};
+          Cable phase_cable{{pm_source,"out"},{pm_carrier,"phase"},1.f};
+          pm_ok=pm_ok && pm.connect(pitch_cable) && synth.setModularAudioGraph(pm.state());
+          double pitch_motion=motion();
+          pm_ok=pm_ok && pm.disconnect(pitch_cable) && pm.connect(phase_cable) && synth.setModularAudioGraph(pm.state());
+          double phase_motion=motion();
+          auto pm_state=synth.saveToJson();
+          pm_ok=pm_ok && synth.loadFromJson(pm_state) && synth.getModularAudioGraph(saved_graph) &&
+                 encodePatchGraph<json>(saved_graph)==pm_state["vitamod_audio_graph"];
+          pm_ok=pm_ok && pm.connect(pitch_cable) && synth.setModularAudioGraph(pm.state());
+          double both_motion=motion();
+          controls["osc_8_on"]->set(0.f);
+          double source_off=motion();
+          pm_ok=pm_ok && baseline>0.0 && pitch_motion>0.0 && phase_motion>0.0 && both_motion>0.0 &&
+                 std::abs(pitch_motion-baseline)>baseline*.01 &&
+                 std::abs(phase_motion-baseline)>baseline*.01 &&
+                 std::abs(source_off-baseline)<baseline*.15;
+          std::cout << "Pitch/phase normalized motion baseline/pitch/phase/both/off: " << baseline << ", "
+                    << pitch_motion << ", " << phase_motion << ", " << both_motion << ", " << source_off << newLine;
+          std::cout << "Audio-rate pitch and phase DSP and state: " << (pm_ok ? "passed" : "failed") << newLine;
+          ok=ok && pm_ok;
         }
-        ok = ok && planner_ok && graph_ok && codec_ok && audio_plan_ok && audio_editor_ok && view_ok && am_plan_ok;
+        ok = ok && planner_ok && graph_ok && codec_ok && audio_plan_ok && audio_editor_ok && view_ok && am_plan_ok && pitch_phase_ok;
         std::cout << (ok ? "VitaMod rack self-test passed" : "VitaMod rack self-test failed") << newLine;
         setApplicationReturnValue(ok ? 0 : 1);
         quit();
@@ -3177,7 +3295,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.6.1").replace("0x10006", "0x10601").replace("1,0,6,0", "1,6,1,0"))
+    write(p, s.replace("1.0.6", "1.7.0").replace("0x10006", "0x10700").replace("1,0,6,0", "1,7,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

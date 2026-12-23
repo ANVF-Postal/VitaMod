@@ -9,7 +9,7 @@ inline Module audioModule(Kind kind, int index=0) {
   switch(kind) {
     case Kind::Oscillator:
       m.host_binding="osc_"+std::to_string(index+1); m.name="OSC "+std::to_string(index+1);
-      m.rack="generators"; m.ports={{"out",PortKind::AudioOut},{"level",PortKind::Parameter,true}}; break;
+      m.rack="generators"; m.ports={{"out",PortKind::AudioOut},{"level",PortKind::Parameter,true},{"pitch",PortKind::Parameter,true},{"phase",PortKind::Parameter,true}}; break;
     case Kind::Sampler:
       m.host_binding="sample"; m.name="SAMPLER"; m.rack="generators"; m.ports={{"out",PortKind::AudioOut}}; break;
     case Kind::Filter:
@@ -36,6 +36,29 @@ inline Endpoint audioEndpoint(const GraphState& s, ModuleId id, PortKind kind) {
   for(const auto& m:s.modules) if(m.id==id)
     for(const auto& p:m.ports) if(p.kind==kind) return {id,p.key};
   return {};
+}
+inline Endpoint parameterEndpoint(const GraphState& s,ModuleId id,const std::string& key) {
+  for(const auto& m:s.modules) if(m.id==id)
+    for(const auto& p:m.ports) if(p.kind==PortKind::Parameter && p.key==key && p.audio_rate) return {id,key};
+  return {};
+}
+inline bool fixedAudioCable(const GraphState& s,const Cable& cable) {
+  for(const auto& m:s.modules) if(m.id==cable.from.module && m.kind==Kind::FxLane)
+    for(const auto& dest:s.modules) if(dest.id==cable.to.module && dest.kind==Kind::Master) return true;
+  return false;
+}
+// Transactional bulk removal. The hidden FX -> master bus is not editable.
+inline bool disconnectAudioCables(PatchGraph& graph,const std::vector<Cable>& cables) {
+  PatchGraph next;
+  if(!next.load(graph.state())) return false;
+  bool changed=false;
+  for(const auto& c:cables) {
+    if(fixedAudioCable(graph.state(),c)) continue;
+    if(!next.disconnect(c)) return false;
+    changed=true;
+  }
+  AudioPlan compiled;
+  return changed && compileAudioPlan(next.state(),compiled) && graph.load(next.state());
 }
 inline bool audioConnect(PatchGraph& graph, ModuleId a, ModuleId b) {
   auto from=audioEndpoint(graph.state(),a,PortKind::AudioOut);
