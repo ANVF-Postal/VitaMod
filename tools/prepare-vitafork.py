@@ -4952,6 +4952,7 @@ replace(p,'''          ok=ok && pm_ok;''','''          ok=ok && pm_ok;
           dsp_ok=dsp_ok&&cutoff_zero>0&&cutoff_active>0&&cutoff_off>0&&
                  std::abs(cutoff_active-cutoff_zero)>cutoff_zero*.01&&
                  std::abs(cutoff_off-cutoff_zero)<cutoff_zero*.20;
+          std::cout<<"Cutoff test: "<<(dsp_ok?"passed":"failed")<<newLine;
           std::cout<<"Audio-rate cutoff normalized motion zero/active/source off: "<<cutoff_zero<<", "<<cutoff_active<<", "<<cutoff_off<<newLine;
           // Rewire so the filter output is not audible directly. It drives
           // oscillator phase before the carrier is evaluated in the same block.
@@ -4959,9 +4960,11 @@ replace(p,'''          ok=ok && pm_ok;''','''          ok=ok && pm_ok;
           controls["filter_4_cutoff"]->set(110.f);
           Cable returned{{fi,"out"},{ca,"phase"},0.f};
           Cable second{{mo,"out"},{ca,"phase"},0.f};
+          cutoff.amount=1.f; // Disconnect the current cable, not its initial zero-depth snapshot.
           dsp_ok=dsp_ok&&expanded.disconnect(cutoff)&&expanded.disconnect(edge(ca,fi))&&
                  expanded.disconnect(edge(fi,eo))&&audioConnect(expanded,mo,fi)&&audioConnect(expanded,ca,eo)&&
                  expanded.connect(returned)&&expanded.connect(second)&&synth.setModularAudioGraph(expanded.state());
+          std::cout<<"Filter-return patch rewired: "<<(dsp_ok?"yes":"no")<<newLine;
           double filter_zero=motion();
           dsp_ok=dsp_ok&&expanded.setDepth(returned.from,returned.to,1.f)&&synth.setModularAudioGraph(expanded.state());
           double filter_active=motion();
@@ -4977,8 +4980,50 @@ replace(p,'''          ok=ok && pm_ok;''','''          ok=ok && pm_ok;
               std::abs(filter_fan_in-filter_active)>filter_active*.01&&
               std::abs(filter_off-filter_zero)<filter_zero*.20;
           std::cout<<"Filter return normalized motion zero/active/fan-in/source off: "<<filter_zero<<", "<<filter_active<<", "<<filter_fan_in<<", "<<filter_off<<newLine;
+          // Test inter-filter modulation and live polyphonic graph edits.
+          controls["osc_8_on"]->set(1.f);
+          controls["filter_1_rack_present"]->set(1.f);
+          controls["filter_1_on"]->set(1.f);
+          controls["filter_1_model"]->set(vital::constants::kDigital);
+          controls["filter_1_cutoff"]->set(65.f);
+          controls["filter_1_mix"]->set(1.f);
+          controls["filter_1_resonance"]->set(.2f);
+          PatchGraph cross;
+          auto a2=cross.add(audioModule(Kind::Oscillator,0));
+          auto m2=cross.add(audioModule(Kind::Oscillator,7));
+          auto src_filter=cross.add(audioModule(Kind::Filter,3));
+          auto dst_filter=cross.add(audioModule(Kind::Filter,0));
+          auto master2=cross.add(audioModule(Kind::Master));
+          Cable cross_mod{{src_filter,"out"},{dst_filter,"cutoff"},0.f};
+          bool cross_ok=audioConnect(cross,m2,src_filter)&&audioConnect(cross,a2,dst_filter)&&
+              audioConnect(cross,dst_filter,master2)&&cross.connect(cross_mod)&&synth.setModularAudioGraph(cross.state());
+          double cross_zero=motion();
+          cross_ok=cross_ok&&cross.setDepth(cross_mod.from,cross_mod.to,1.f)&&synth.setModularAudioGraph(cross.state());
+          double cross_active=motion();
+          cross_ok=cross_ok&&cross_zero>0&&cross_active>0&&std::abs(cross_active-cross_zero)>cross_zero*.01;
+          engine->allSoundsOff();
+          engine->noteOn(60,.7f,0,0); engine->noteOn(67,.7f,0,0); engine->noteOn(72,.5f,0,0);
+          float poly_before=livePeak();
+          cross_ok=cross_ok&&cross.disconnect(edge(dst_filter,master2))&&synth.setModularAudioGraph(cross.state());
+          float poly_muted=livePeak();
+          cross_ok=cross_ok&&audioConnect(cross,dst_filter,master2)&&synth.setModularAudioGraph(cross.state());
+          float poly_after=livePeak();
+          engine->allSoundsOff();
+          cross_ok=cross_ok&&poly_before>0.0001f&&poly_muted>=0&&poly_muted<.001f&&poly_after>0.0001f;
+          std::cout<<"Filter-to-filter cutoff zero/active: "<<cross_zero<<", "<<cross_active<<newLine;
+          std::cout<<"Expanded graph held polyphonic notes before/mute/after: "<<poly_before<<", "<<poly_muted<<", "<<poly_after<<newLine;
+          dsp_ok=dsp_ok&&cross_ok;
           std::cout<<"Expanded audio-rate DSP and state: "<<(dsp_ok?"passed":"failed")<<newLine;
           ok=ok&&dsp_ok;''')
+
+# Comb reset history must include the whole sample-rate cutoff buffer, not
+# only its first/last values (audio-rate modulation can peak inside the block).
+p="src/synthesis/filters/comb_filter.cpp"
+replace(p, """    poly_float min_midi_cutoff = utils::min(filter_state_.midi_cutoff_buffer[0],
+                                            filter_state_.midi_cutoff_buffer[num_samples - 1]);""",
+"""    poly_float min_midi_cutoff=filter_state_.midi_cutoff_buffer[0];
+    for(int n=1;n<num_samples;++n)
+      min_midi_cutoff=utils::min(min_midi_cutoff,filter_state_.midi_cutoff_buffer[n]);""")
 
 # Distinct preset feature version: older three-oscillator builds must reject
 # newer four-wavetable states rather than indexing beyond their old arrays.
