@@ -1,0 +1,95 @@
+// VitaMod contributors. GPL-3.0-or-later.
+#pragma once
+#include "producers_module.h"
+#include "filters_module.h"
+
+namespace vital {
+// The legacy modules remain separate, with their original inputs and control
+// ownership. This parent schedules their voice-local DSP in patch mode only.
+class VoicePatchRouter : public SynthModule {
+ public:
+  explicit VoicePatchRouter(const vita_mod::AudioPlan* plan) : SynthModule(0,1),routing_(plan) {
+    for(auto& buffer:scratch_) buffer=std::make_shared<Output>();
+  }
+  Processor* clone() const override { return new VoicePatchRouter(*this); }
+  void setModules(ProducersModule* producers,FiltersModule* filters) { producers_=producers; filters_=filters; }
+  void setOversampleAmount(int oversample) override {
+    SynthModule::setOversampleAmount(oversample);
+    for(auto& b:scratch_) b->ensureBufferSize(oversample*kMaxBufferSize);
+  }
+  void process(int num_samples) override {
+    // All existing non-modular presets use Vital's original router and mix.
+    if(!routing_ || !routing_->explicitRouting()) { SynthModule::process(num_samples); return; }
+    if(shouldUpdate()) updateAllProcessors();
+    using R=vita_mod::AudioPlan;
+    const auto& plan=*routing_;
+    auto* p=static_cast<ProducersModule*>(getLocalProcessor(producers_));
+    auto* f=static_cast<FiltersModule*>(getLocalProcessor(filters_));
+    p->preparePatch(num_samples);
+    f->preparePatch(num_samples);
+    auto deps=plan.dependencies();
+    uint16_t active=uint16_t(1u<<R::kOscillators);
+    // Do not render a filter with no consumer. A filter used solely as a
+    // modulation source still runs, even if it has no ordinary audio route.
+    uint16_t referenced=0;
+    for(auto d:deps) referenced|=d;
+    for(int i=R::kGenerators;i<R::kSources;++i)
+      if(plan.destinations(i) || (referenced&(1u<<i))) active|=uint16_t(1u<<i);
+    for(int i=0;i<R::kOscillators;++i) if(p->patchOscillatorActive(i)) {
+      active|=uint16_t(1u<<i);
+      deps[i]|=p->patchLegacyDependencies(i);
+    }
+    auto schedule=vita_mod::VoiceSchedule::build(deps,active);
+    for(int i=0;i<R::kOscillators;++i)
+      if(!(schedule.runs&(1u<<i))) p->silencePatchOscillator(i);
+    auto signal=[&](int slot)->const poly_float* {
+      if(slot<0 || !(schedule.runs&(1u<<slot))) return nullptr;
+      return slot<R::kGenerators?p->patchSignal(slot):f->patchSignal(slot-R::kGenerators);
+    };
+    struct ModSignal { const poly_float* buffer; float depth; };
+    // Single-cable paths preserve their exact previous math (including the
+    // oscillator's conservative wavetable-bin choice); fan-in sums individual
+    // signed, bounded contributions and clamps the normalized result.
+    auto modulation=[&](const R::ModBank& bank,int dest,int scratch)->ModSignal {
+      const poly_float* samples[R::kModInputs]{};
+      float depths[R::kModInputs]{};
+      int count=0;
+      for(int i=0;i<R::kModInputs;++i) {
+        auto* source=signal(R::modSource(bank,dest,i));
+        float depth=R::modDepth(bank,dest,i);
+        if(source && depth!=0.f) { samples[count]=source; depths[count++]=depth; }
+      }
+      if(!count) return {nullptr,0.f};
+      if(count==1) return {samples[0],depths[0]};
+      auto* result=scratch_[scratch]->buffer;
+      for(int n=0;n<num_samples;++n) {
+        poly_float sum=0.f;
+        for(int i=0;i<count;++i) sum+=utils::clamp(samples[i][n],-1.f,1.f)*depths[i];
+        result[n]=utils::clamp(sum,-1.f,1.f);
+      }
+      return {result,1.f};
+    };
+    for(int step=0;step<schedule.count;++step) {
+      int slot=schedule.order[step];
+      if(slot<R::kOscillators) {
+        auto pitch=modulation(plan.pitch,slot,0),phase=modulation(plan.phase,slot,1);
+        auto level=modulation(plan.amplitude,slot,2);
+        p->processPatchOscillator(slot,num_samples,pitch.buffer,pitch.depth*R::kPitchDepthSemitones,
+          phase.buffer,phase.depth*R::kPhaseDepthCycles,level.buffer,level.depth);
+      } else if(slot>=R::kGenerators) {
+        int filter=slot-R::kGenerators;
+        auto cutoff=modulation(plan.cutoff,filter,0);
+        f->processPatchFilter(filter,num_samples,cutoff.buffer,cutoff.depth*R::kCutoffDepthSemitones);
+      }
+      f->routePatchSignal(plan.destinations(slot),signal(slot),num_samples);
+    }
+  }
+ private:
+  const vita_mod::AudioPlan* routing_;
+  ProducersModule* producers_=nullptr;
+  FiltersModule* filters_=nullptr;
+  // Like Vital's existing output buffers, these are overwritten for each SIMD
+  // voice batch, before use. No voice history is stored in scratch.
+  std::array<std::shared_ptr<Output>,3> scratch_;
+};
+}

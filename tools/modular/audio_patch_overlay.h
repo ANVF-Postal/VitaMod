@@ -27,10 +27,17 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     Colour color;
   };
   bool isDraggingCable() const { return dragging_; }
-  bool depthTargetFor(const vita_mod::Endpoint& endpoint,DepthTarget& target) const {
+  bool depthTargetFor(const vita_mod::Endpoint& endpoint,DepthTarget& target,
+                      const vita_mod::Endpoint& preferred={}) const {
     const auto* jack=find(endpoint);
     if(!jack || !jack->visible || jack->occluded || jack->parameter_radius<=0.f) return false;
+    const vita_mod::Cable* choice=nullptr;
     for(const auto& c:graph_.cables) if(c.to==endpoint) {
+      if(!choice || c.from==preferred) choice=&c;
+      if(c.from==preferred) break;
+    }
+    if(choice) {
+      const auto& c=*choice;
       float r=jack->parameter_radius;
       int size=jlimit(12,27,int(std::round(r*0.88f)));
       if(jack->clip.getWidth()<size || jack->clip.getHeight()<size) return false;
@@ -43,10 +50,10 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     }
     return false;
   }
-  bool depthTargetAt(Point<float> pos,DepthTarget& target) const {
+  bool depthTargetAt(Point<float> pos,DepthTarget& target,const vita_mod::Cable& preferred={}) const {
     for(const auto& jack:jacks_) if(jack.visible && !jack.occluded && jack.parameter_radius>0.f &&
        (jack.parameter_text.isEmpty()?jack.position.getDistanceFrom(pos)<=jack.parameter_radius+3.f:jack.parameter_text.expanded(3).contains(pos.roundToInt())) &&
-       depthTargetFor(jack.endpoint,target)) return true;
+       depthTargetFor(jack.endpoint,target,jack.endpoint==preferred.to?preferred.from:vita_mod::Endpoint{})) return true;
     return false;
   }
   std::function<void(const vita_mod::Cable&)> onConnect;

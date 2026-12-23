@@ -1,0 +1,45 @@
+// VitaMod contributors. GPL-3.0-or-later.
+#pragma once
+#include "modular_audio_editor.h"
+namespace vita_mod {
+inline bool expandedAudioSelfTest() {
+  using R=AudioPlan;
+  PatchGraph g;
+  auto a=g.add(audioModule(Kind::Oscillator,7));
+  auto b=g.add(audioModule(Kind::Oscillator,0));
+  auto f=g.add(audioModule(Kind::Filter,3));
+  auto f2=g.add(audioModule(Kind::Filter,0));
+  auto c=g.add(audioModule(Kind::Oscillator,2));
+  auto d=g.add(audioModule(Kind::Oscillator,3));
+  auto e=g.add(audioModule(Kind::Oscillator,4));
+  auto out=g.add(audioModule(Kind::Master));
+  if(!audioConnect(g,a,f)||!audioConnect(g,b,f2)||!audioConnect(g,f2,out)) return false;
+  if(!g.connect({{c,"out"},{f,"cutoff"},.5f})||
+     !g.connect({{f,"out"},{b,"phase"},.8f})||
+     !g.connect({{a,"out"},{b,"phase"},-.25f})||
+     !g.connect({{d,"out"},{b,"phase"},.25f})||
+     !g.connect({{e,"out"},{b,"phase"},.6f})) return false;
+  AudioPlan plan;
+  if(!compileAudioPlan(g.state(),plan)||R::modSource(plan.cutoff,3)!=2||
+     R::modSource(plan.phase,0,0)!=12 ||R::modSource(plan.phase,0,3)!=4||
+     std::abs(R::modDepth(plan.phase,0,1)+.25f)>.001f) return false;
+  auto deps=plan.dependencies();
+  auto sched=VoiceSchedule::build(deps,uint16_t((1u<<R::kSources)-1));
+  std::array<int,R::kSources> position{};
+  for(int i=0;i<sched.count;++i) position[sched.order[i]]=i;
+  if(sched.count!=R::kSources || !(position[7]<position[12] && position[2]<position[12] &&
+      position[12]<position[0] && position[0]<position[9])) return false;
+  // Fifth input rejected at compile time. Mixed audio/parameter cycles
+  // rejected at graph time; runtime legacy dependency cycles are silent.
+  if(!g.connect({{c,"out"},{b,"phase"},1.f})||compileAudioPlan(g.state(),plan)||!g.undo()) return false;
+  if(g.connect({{f2,"out"},{a,"pitch"},1.f})) return false;
+  deps[7]|=1u<<0;
+  sched=VoiceSchedule::build(deps,uint16_t((1u<<R::kSources)-1));
+  if(sched.runs&((1u<<7)|(1u<<12)|1u|(1u<<9))) return false;
+  sched=VoiceSchedule::build(deps,uint16_t(((1u<<R::kSources)-1)&~(1u<<7)));
+  if(!(sched.runs&1u) || !(sched.runs&(1u<<9))) return false;
+  AudioPlanExchange exchange;AudioPlan read;
+  exchange.publish(plan);if(!exchange.tryRead(read)||!(plan==read)) return false;
+  return true;
+}
+}

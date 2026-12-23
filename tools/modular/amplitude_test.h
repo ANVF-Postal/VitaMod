@@ -15,8 +15,8 @@ inline bool amplitudeSelfTest() {
      std::abs(plan.amplitudeDepth(0)-.5f)>0.001f || plan.generator(7)!=0 ||
      plan.amplitudeSource(7)!=-1) return false;
   if(g.connect({{b,"out"},{a,"level"},1.f})) return false;
-  if(!g.connect({{smp,"out"},{b,"level"},1.f}) || compileAudioPlan(g.state(),plan) || !g.undo()) return false;
-  if(!g.connect({{filter,"out"},{a,"level"},1.f}) || compileAudioPlan(g.state(),plan) || !g.undo()) return false;
+  if(!g.connect({{smp,"out"},{b,"level"},1.f}) || !compileAudioPlan(g.state(),plan) || !g.undo()) return false;
+  if(!g.connect({{filter,"out"},{a,"level"},1.f}) || !compileAudioPlan(g.state(),plan) || !g.undo()) return false;
   if(!g.connect({{smp,"out"},{a,"level"},-0.75f}) || !compileAudioPlan(g.state(),plan) ||
      plan.amplitudeSource(7)!=8 || std::abs(plan.amplitudeDepth(7)+.75f)>0.001f) return false;
   AudioPlanExchange exchange; AudioPlan read;
