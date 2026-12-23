@@ -15,7 +15,35 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     Colour color;
     String label; // only permanent destination jacks need text
     float parameter_radius=0.f; // knob target, not a physical jack
+    Rectangle<int> clip;
   };
+  struct DepthTarget {
+    vita_mod::Cable cable;
+    Rectangle<int> bounds;
+    Colour color;
+  };
+  bool isDraggingCable() const { return dragging_; }
+  bool depthTargetFor(const vita_mod::Endpoint& endpoint,DepthTarget& target) const {
+    const auto* jack=find(endpoint);
+    if(!jack || !jack->visible || jack->parameter_radius<=0.f) return false;
+    for(const auto& c:graph_.cables) if(c.to==endpoint) {
+      float r=jack->parameter_radius;
+      int size=jlimit(12,27,int(std::round(r*0.88f)));
+      if(jack->clip.getWidth()<size || jack->clip.getHeight()<size) return false;
+      int x=jlimit(jack->clip.getX(),jack->clip.getRight()-size,int(std::round(jack->position.x+r*0.78f)));
+      int y=jlimit(jack->clip.getY(),jack->clip.getBottom()-size,int(std::round(jack->position.y-r*0.75f-size*0.5f)));
+      target.cable=c; target.bounds={x,y,size,size};
+      auto* source=find(c.from); target.color=source?source->color:jack->color;
+      return true;
+    }
+    return false;
+  }
+  bool depthTargetAt(Point<float> pos,DepthTarget& target) const {
+    for(const auto& jack:jacks_) if(jack.visible && jack.parameter_radius>0.f &&
+       jack.position.getDistanceFrom(pos)<=jack.parameter_radius+3.f &&
+       depthTargetFor(jack.endpoint,target)) return true;
+    return false;
+  }
   std::function<void(const vita_mod::Cable&)> onConnect;
   std::function<void(Point<int>,std::vector<vita_mod::Cable>)> onContext;
   std::function<void(Point<int>)> onDragScroll;
@@ -60,8 +88,8 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       auto* a=find(c.from); auto* b=find(c.to);
       if(!a || !b || (!a->visible && !b->visible)) continue;
       bool highlight=(hovered_==a->endpoint || hovered_==b->endpoint);
-      auto path=curve(a->position,b->position);
-      float alpha=highlight?1.f:opacity_;
+      auto path=curve(a->position,ringEndpoint(*a,*b));
+      float alpha=highlight?std::min(1.f,opacity_*1.25f):opacity_;
       if(dragging_ && !(source_==c.from)) alpha*=0.35f;
       if(!a->visible || !b->visible) alpha*=0.5f;
       g.setColour(Colours::black.withAlpha(alpha*0.55f));
@@ -71,7 +99,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     }
     if(dragging_) if(auto* a=find(source_)) {
       auto* target=jackAt(pointer_);
-      Point<float> end=target&&isAllowed(target->endpoint)?target->position:pointer_;
+      Point<float> end=target&&isAllowed(target->endpoint)?ringEndpoint(*a,*target):pointer_;
       g.setColour(a->color.withAlpha(0.95f));
       g.strokePath(curve(a->position,end),PathStrokeType(3.f,PathStrokeType::curved,PathStrokeType::rounded));
     }
@@ -194,6 +222,12 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     if(jack) next=jack->endpoint;
     if(!(hovered_==next)) {hovered_=next; redrawImage(true);}
   }
+  static Point<float> ringEndpoint(const Jack& source,const Jack& target) {
+    if(target.parameter_radius<=0.f || !target.visible) return target.position;
+    auto point=vita_mod::cableRingEndpoint({source.position.x,source.position.y},
+        {{target.position.x,target.position.y},target.parameter_radius});
+    return {point.x,point.y};
+  }
   Path curve(Point<float> a,Point<float> b) const {
     auto shape=vita_mod::cableGeometry({a.x,a.y},{b.x,b.y},style_);
     Path p; p.startNewSubPath(a);
@@ -207,7 +241,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       auto* a=find(c.from); auto* b=find(c.to);
       if(!a || !b || (!a->visible&&!b->visible)) continue;
       Point<float> nearest;
-      auto path=curve(a->position,b->position);
+      auto path=curve(a->position,ringEndpoint(*a,*b));
       path.getNearestPoint(point,nearest);
       if(nearest.getDistanceFrom(point)<5.f) matches.push_back(c);
     }

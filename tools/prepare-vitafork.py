@@ -2697,8 +2697,38 @@ replace(p, '    vita_mod::AudioPlan routing;\n    if (audio_routing_) routing = 
 p = "src/interface/editor_sections/oscillator_section.h"
 replace(p, '    Point<int> audioJackPoint() const;', '    Point<int> audioJackPoint() const;\n    Rectangle<int> audioLevelBounds() const;')
 p = "src/interface/editor_sections/oscillator_section.cpp"
+replace(p, '#include "oscillator_section.h"', '#include "oscillator_section.h"\n#include "cable_geometry.h"')
 replace(p, 'void OscillatorSection::setCableRoutingMode(bool enabled) {',
-           'Rectangle<int> OscillatorSection::audioLevelBounds() const { return level_->getBounds(); }\n\nvoid OscillatorSection::setCableRoutingMode(bool enabled) {')
+           'Rectangle<int> OscillatorSection::audioLevelBounds() const {\n  // Match OpenGlSlider::setSliderDisplayValues, not the control hit rectangle.\n  auto ring = vita_mod::knobRing(float(level_->getX()),float(level_->getY()),float(level_->getWidth()),float(level_->getHeight()),\n      level_->findValue(Skin::kKnobOffset),level_->findValue(Skin::kKnobArcSize),\n      level_->getKnobSizeScale(),level_->findValue(Skin::kKnobArcThickness));\n  return Rectangle<float>(ring.center.x-ring.radius,ring.center.y-ring.radius,ring.radius*2.f,ring.radius*2.f).getSmallestIntegerContainer();\n}\n\nvoid OscillatorSection::setCableRoutingMode(bool enabled) {')
+
+# Milestone 4b UI regression: real rotary arc geometry and native depth flyout.
+write("src/interface/editor_sections/patch_depth_dial.h",
+      (Path(__file__).resolve().parent / "modular" / "patch_depth_dial.h").read_text(encoding="utf-8"))
+p = "src/interface/editor_sections/synthesis_interface.h"
+replace(p, '#include "audio_patch_overlay.h"', '#include "audio_patch_overlay.h"\n#include "patch_depth_dial.h"')
+replace(p, 'public ScrollBar::Listener {', 'public ScrollBar::Listener, private Timer {')
+replace(p, '    void showCableSettings();', '''    void showCableSettings();
+    void timerCallback() override;
+    void hidePatchDepth();
+    void setPatchDepth(float depth);
+    void showPatchDepthContext();
+    std::unique_ptr<PatchDepthDial> patch_depth_dial_;
+    vita_mod::Cable depth_cable_;
+    bool depth_editing_=false, depth_syncing_=false;
+    int depth_grace_=0;''')
+p = "src/interface/editor_sections/synthesis_interface.cpp"
+replace(p, '  patch_overlay_->setVisible(false);', '''  patch_overlay_->setVisible(false);
+  patch_depth_dial_ = std::make_unique<PatchDepthDial>();
+  addAndMakeVisible(patch_depth_dial_.get());
+  addOpenGlComponent(patch_depth_dial_->getQuadComponent());
+  patch_depth_dial_->showDial(false);
+  patch_depth_dial_->onDepthChanged = [this](float depth) {
+    if(!depth_syncing_) setPatchDepth(depth);
+  };
+  patch_depth_dial_->onDragStart = [this] { depth_editing_=true; };
+  patch_depth_dial_->onDragEnd = [this] { depth_editing_=false; depth_grace_=7; };
+  patch_depth_dial_->onContext = [this] { showPatchDepthContext(); };''')
+replace(p, 'SynthesisInterface::~SynthesisInterface() {', 'SynthesisInterface::~SynthesisInterface() {\n  stopTimer();')
 
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
@@ -3147,7 +3177,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.6.0").replace("0x10006", "0x10600").replace("1,0,6,0", "1,6,0,0"))
+    write(p, s.replace("1.0.6", "1.6.1").replace("0x10006", "0x10601").replace("1,0,6,0", "1,6,1,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:
