@@ -3318,9 +3318,10 @@ replace(p, "void LoadSave::initSaveInfo(std::map<std::string, String>& save_info
 p = "src/interface/editor_components/modulation_button.h"
 replace(p, "    Rectangle<int> getModulationAreaBounds();", '''    Rectangle<int> getModulationAreaBounds();
     void setCompactRows(bool compact) { compact_rows_ = compact; }
+    void setDrawSourceLabel(bool draw) { draw_source_label_ = draw; }
     bool isCompactRows() const { return compact_rows_; }
     int compactHeight(int width, int connections) const;''')
-replace(p, "    String text_override_;", "    bool compact_rows_ = false;\n    String text_override_;")
+replace(p, "    String text_override_;", "    bool compact_rows_ = false;\n    bool draw_source_label_ = true;\n    String text_override_;")
 p = "src/interface/editor_components/modulation_button.cpp"
 replace(p, '#include "modulation_button.h"', '#include "modulation_button.h"\n#include "macro_rack_order.h"')
 replace(p, "  int y = all_bounds.getY() + all_bounds.getHeight() - width * (row + 1);", '''  int y = compact_rows_ ? all_bounds.getY() + width * row :
@@ -3338,7 +3339,7 @@ replace(p, "  int max_widget_height = ceilf(widget_width * 2.0f / 3.0f);", '''  
     return Rectangle<int>(widget_x, (int)(kFontAreaHeightRatio * getWidth()),
                           widget_width, std::max(0, height - (int)(kFontAreaHeightRatio * getWidth()) - widget_margin));
   int max_widget_height = ceilf(widget_width * 2.0f / 3.0f);''')
-replace(p, "  g.drawText(text, meter_bounds.getRight(), 0, width - meter_bounds.getRight(),\n             font_area_height, Justification::centred);", '''  if (!compact_rows_)
+replace(p, "  g.drawText(text, meter_bounds.getRight(), 0, width - meter_bounds.getRight(),\n             font_area_height, Justification::centred);", '''  if (draw_source_label_)
     g.drawText(text, meter_bounds.getRight(), 0, width - meter_bounds.getRight(),
                font_area_height, Justification::centred);''')
 p = "src/interface/editor_sections/modulation_manager.cpp"
@@ -3430,6 +3431,7 @@ replace(p, "class SingleMacroSection :", '''class MacroGrabHandle : public OpenG
 class SingleMacroSection :''')
 replace(p, '      macro_source_->overrideText("");', '''      macro_source_->overrideText("");
       macro_source_->setCompactRows(true);
+      macro_source_->setDrawSourceLabel(false);
       grab_ = std::make_unique<MacroGrabHandle>();
       addOpenGlComponent(grab_.get());''')
 replace(p, "    void resized() override {\n      int knob_height = getHeight() / 2;", '''    MacroGrabHandle* grab() { return grab_.get(); }
@@ -4702,7 +4704,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.11.0").replace("0x10006", "0x10b00").replace("1,0,6,0", "1,11,0,0"))
+    write(p, s.replace("1.0.6", "1.11.1").replace("0x10006", "0x10b01").replace("1,0,6,0", "1,11,1,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:
