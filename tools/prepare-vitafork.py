@@ -3287,6 +3287,407 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
       }
       else if (command.contains(" --help ") || command.contains(" -h ")) {''')
 
+# Eight stable macro parameters. Rack order is presentation metadata, never a
+# renumbering of automation or source names. Older patches reveal their four macros.
+for file in ["macro_rack_order.h", "macro_rack_test.h"]:
+    write("src/common/" + file, (Path(__file__).parent / "modular" / file).read_text())
+p = "src/common/synth_constants.h"
+replace(p, "constexpr int kNumMacros = 4;", "constexpr int kNumMacros = 8;")
+p = "src/common/synth_parameters.cpp"
+anchor = '    { "pitch_bend_range",'
+extra = "".join(f'''    {{ "macro_control_{i}", 0x010800, 0.0, 1.0, 0.0, 0.0, 1.0,
+      ValueDetails::kLinear, false, "", "Macro {i}", nullptr }},
+''' for i in range(5,9))
+replace(p, anchor, extra + anchor)
+p = "src/common/synth_base.h"
+replace(p, "    String getMacroName(int index);", '''    String getMacroName(int index);
+    String getMacroRackOrder() const {
+      auto it = save_info_.find("vitamod_macro_order");
+      return it == save_info_.end() ? String() : it->second;
+    }
+    void setMacroRackOrder(const String& order) { save_info_["vitamod_macro_order"] = order; }''')
+p = "src/common/load_save.cpp"
+replace(p, '  data["settings"] = settings_data;', '''  data["vitamod_macro_order"] = synth->getMacroRackOrder().toStdString();
+  data["settings"] = settings_data;''')
+replace(p, "void LoadSave::loadSaveState(std::map<std::string, String>& state, json data) {", '''void LoadSave::loadSaveState(std::map<std::string, String>& state, json data) {
+  state["vitamod_macro_order"] = data.count("vitamod_macro_order") && data["vitamod_macro_order"].is_string()
+      ? String(data["vitamod_macro_order"].get<std::string>()) : String("1234");''')
+replace(p, "void LoadSave::initSaveInfo(std::map<std::string, String>& save_info) {", '''void LoadSave::initSaveInfo(std::map<std::string, String>& save_info) {
+  save_info["vitamod_macro_order"] = "";''')
+# Compact, unlimited-by-the-two-row-legacy-tab geometry for macro sources.
+p = "src/interface/editor_components/modulation_button.h"
+replace(p, "    Rectangle<int> getModulationAreaBounds();", '''    Rectangle<int> getModulationAreaBounds();
+    void setCompactRows(bool compact) { compact_rows_ = compact; }
+    bool isCompactRows() const { return compact_rows_; }
+    int compactHeight(int width, int connections) const;''')
+replace(p, "    String text_override_;", "    bool compact_rows_ = false;\n    String text_override_;")
+p = "src/interface/editor_components/modulation_button.cpp"
+replace(p, '#include "modulation_button.h"', '#include "modulation_button.h"\n#include "macro_rack_order.h"')
+replace(p, "  int y = all_bounds.getY() + all_bounds.getHeight() - width * (row + 1);", '''  int y = compact_rows_ ? all_bounds.getY() + width * row :
+                          all_bounds.getY() + all_bounds.getHeight() - width * (row + 1);''')
+replace(p, "Rectangle<int> ModulationButton::getModulationAreaBounds() {", '''int ModulationButton::compactHeight(int width, int connections) const {
+  auto* section = findParentComponentOfClass<SynthSection>();
+  int margin = section ? (int)section->findValue(Skin::kWidgetMargin) : 0;
+  int meter = 1 + std::max(7, (int)(std::round(width * kMeterAreaRatio / 2.0f) * 2));
+  int cell = std::max(1, (width - meter - 2 * margin) / kModulationKnobColumns);
+  return (int)(kFontAreaHeightRatio * width) + cell * vita_mod::macroRows(connections) + margin;
+}
+
+Rectangle<int> ModulationButton::getModulationAreaBounds() {''')
+replace(p, "  int max_widget_height = ceilf(widget_width * 2.0f / 3.0f);", '''  if (compact_rows_)
+    return Rectangle<int>(widget_x, (int)(kFontAreaHeightRatio * getWidth()),
+                          widget_width, std::max(0, height - (int)(kFontAreaHeightRatio * getWidth()) - widget_margin));
+  int max_widget_height = ceilf(widget_width * 2.0f / 3.0f);''')
+replace(p, "  g.drawText(text, meter_bounds.getRight(), 0, width - meter_bounds.getRight(),\n             font_area_height, Justification::centred);", '''  if (!compact_rows_)
+    g.drawText(text, meter_bounds.getRight(), 0, width - meter_bounds.getRight(),
+               font_area_height, Justification::centred);''')
+p = "src/interface/editor_sections/modulation_manager.cpp"
+replace(p, '''    slider->setVisible(showingInParents(modulation_button) && fullyVisibleInViewport(modulation_button));
+    Point<int> point = getLocalPoint(modulation_button, Point<int>(0, 0));
+    slider->setBounds(modulation_button->getModulationAmountBounds(i, total_connections) + point);''', '''    Point<int> point = getLocalPoint(modulation_button, Point<int>(0, 0));
+    auto bounds = modulation_button->getModulationAmountBounds(i, total_connections) + point;
+    bool visible = fullyVisibleInViewport(modulation_button);
+    if (modulation_button->isCompactRows())
+      if (auto* viewport = modulation_button->findParentComponentOfClass<Viewport>())
+        visible = getLocalArea(viewport, viewport->getLocalBounds()).contains(bounds);
+    slider->setBounds(bounds);
+    slider->setVisible(showingInParents(modulation_button) && visible);''')
+# Compact controls temporarily use the normal overflow callout until the next
+# layout pass grows their row count; this avoids overlapping unrelated controls.
+p = "src/interface/editor_sections/macro_knob_section.h"
+replace(p, "class MacroLabel;", "class SynthBase;\nclass MacroLabel;")
+replace(p, "class MacroKnobSection : public SynthSection {", "class MacroKnobSection : public SynthSection, private Timer, public ScrollBar::Listener {")
+replace(p, "    MacroKnobSection(String name);", "    MacroKnobSection(String name, SynthBase* synth);")
+replace(p, "    void resized() override;", '''    void resized() override;
+    void reset() override;
+    void paintChildrenShadows(Graphics&) override { }
+    void scrollBarMoved(ScrollBar*, double position) override;
+
+  private:
+    class MacroViewport : public Viewport {
+      public:
+        std::function<void()> onScroll;
+        void visibleAreaChanged(const Rectangle<int>& area) override {
+          Viewport::visibleAreaChanged(area);
+          if (onScroll) onScroll();
+        }
+    };
+    void timerCallback() override;
+    void refresh();
+    void scrolled();
+    void addMacro();
+    void moveMacro(int slot, Point<int> screen);
+    void dragMacro(Point<int> screen);
+    void removeMacro(int slot);
+    void saveOrder();
+    SynthBase* synth_;
+    Component content_;
+    MacroViewport viewport_;
+    std::unique_ptr<OpenGlScrollBar> scroll_;
+    std::unique_ptr<OpenGlToggleButton> add_;
+    std::vector<int> order_;
+    int counts_[vital::kNumMacros] = {};
+    bool laying_out_ = false;
+    bool editing_ = false;''')
+p = "src/interface/editor_sections/macro_knob_section.cpp"
+replace(p, '#include "macro_knob_section.h"', '''#include "macro_knob_section.h"
+#include "full_interface.h"
+#include "macro_rack_order.h"
+#include "text_look_and_feel.h"''')
+replace(p, "class SingleMacroSection :", '''class MacroGrabHandle : public OpenGlImageComponent {
+ public:
+    MacroGrabHandle() : OpenGlImageComponent("Reorder macro") {
+      setInterceptsMouseClicks(true, false);
+      setMouseCursor(MouseCursor::DraggingHandCursor);
+    }
+    std::function<void(Point<int>)> onDrag, onDrop;
+    std::function<void(const MouseEvent&)> onContext;
+    void paint(Graphics& g) override {
+      float w = (float)getWidth(), h = (float)getHeight();
+      Path shape;
+      shape.startNewSubPath(0, 0); shape.lineTo(w, h * .19f);
+      shape.lineTo(w, h * .81f); shape.lineTo(0, h); shape.closeSubPath();
+      g.setColour(findColour(Skin::kWidgetBackground, true));
+      g.fillPath(shape);
+      g.setColour(findColour(Skin::kBodyText, true).withAlpha(.65f));
+      float d = std::max(1.5f, w * .16f);
+      for (int x=0; x<2; ++x)
+        for (int y=0; y<3; ++y)
+          g.fillEllipse(w * .26f + x * d * 1.6f, h * .5f + (y-1)*d*1.6f-d/2, d,d);
+    }
+    void mouseDown(const MouseEvent& e) override {
+      if (e.mods.isPopupMenu() && onContext) onContext(e);
+    }
+    void mouseDrag(const MouseEvent& e) override {
+      if (!e.mods.isPopupMenu() && onDrag) onDrag(e.getScreenPosition());
+    }
+    void mouseUp(const MouseEvent& e) override {
+      if (e.mouseWasDraggedSinceMouseDown() && !e.mods.isPopupMenu() && onDrop)
+        onDrop(e.getScreenPosition());
+    }
+};
+
+class SingleMacroSection :''')
+replace(p, '      macro_source_->overrideText("");', '''      macro_source_->overrideText("");
+      macro_source_->setCompactRows(true);
+      grab_ = std::make_unique<MacroGrabHandle>();
+      addOpenGlComponent(grab_.get());''')
+replace(p, "    void resized() override {\n      int knob_height = getHeight() / 2;", '''    MacroGrabHandle* grab() { return grab_.get(); }
+    int totalHeight(int width, int connections) {
+      return std::max(1, (int)getKnobSectionHeight()) + macro_source_->compactHeight(width, connections);
+    }
+    void resized() override {
+      int knob_height = std::max(1, (int)getKnobSectionHeight());''')
+replace(p, "      macro_source_->setFontSize(0);", "      macro_source_->setFontSize(findValue(Skin::kLabelHeight));")
+replace(p, "      macro_label_->setBounds(getLabelBackgroundBounds(macro_knob_.get()));", '''      auto source_bounds = macro_source_->getBounds();
+      int meter_right = macro_source_->getMeterBounds().getRight();
+      macro_label_->setBounds(meter_right, source_bounds.getY(), width - meter_right,
+                              (int)(ModulationButton::kFontAreaHeightRatio * width));
+      int handle_width = std::max(8, width / 6);
+      int handle_height = std::max(15, knob_height / 2);
+      grab_->setBounds(0, (knob_height - handle_height) / 2, handle_width, handle_height);
+      grab_->toFront(false);
+      grab_->redrawImage(true);''')
+replace(p, "      drawLabelBackgroundForComponent(g, macro_knob_.get());", "      // Name is rendered above the compact modulation row.")
+replace(p, "    int index_;", "    std::unique_ptr<MacroGrabHandle> grab_;\n    int index_;")
+# Replace only the rack implementation; keep the original knob, label editor,
+# modulation source, and automation registration above.
+s=read(p)
+start=s.index("MacroKnobSection::MacroKnobSection(")
+write(p,s[:start]+'''MacroKnobSection::MacroKnobSection(String name, SynthBase* synth) : SynthSection(name), synth_(synth) {
+  setWantsKeyboardFocus(true);
+  addAndMakeVisible(viewport_);
+  viewport_.setViewedComponent(&content_, false);
+  viewport_.setScrollBarsShown(false, false, true, false);
+  viewport_.onScroll = [this] { scrolled(); };
+  scroll_ = std::make_unique<OpenGlScrollBar>();
+  scroll_->setShrinkLeft(true);
+  addAndMakeVisible(scroll_.get());
+  addOpenGlComponent(scroll_->getGlComponent());
+  scroll_->addListener(this);
+  for (int i = 0; i < vital::kNumMacros; ++i) {
+    macros_[i] = std::make_unique<SingleMacroSection>(name + String(i), i);
+    auto* macro = macros_[i].get();
+    addSubSection(macro);
+    content_.addAndMakeVisible(macro);
+    macro->setVisible(false);
+    auto* grab = macro->grab();
+    grab->onDrag = [this](Point<int> screen) { dragMacro(screen); };
+    grab->onDrop = [this,i](Point<int> screen) { moveMacro(i, screen); };
+    grab->onContext = [this,grab,i](const MouseEvent& e) {
+      PopupItems options;
+      options.addItem(1, "Remove macro");
+      showPopupSelector(grab, e.getPosition(), options, [this,i](int id) {
+        if (id == 1) removeMacro(i);
+      });
+    };
+  }
+  add_ = std::make_unique<OpenGlToggleButton>("+ MACRO");
+  add_->setText("+ MACRO");
+  add_->setLookAndFeel(TextLookAndFeel::instance());
+  add_->setClickingTogglesState(false);
+  addOpenGlComponent(add_->getGlComponent());
+  content_.addAndMakeVisible(add_.get());
+  add_->onClick = [this] { addMacro(); };
+  setSkinOverride(Skin::kMacro);
+  startTimerHz(12);
+}
+
+MacroKnobSection::~MacroKnobSection() {
+  stopTimer();
+  viewport_.onScroll = {};
+  scroll_->removeListener(this);
+  viewport_.setViewedComponent(nullptr,false);
+}
+
+void MacroKnobSection::saveOrder() {
+  synth_->setMacroRackOrder(String(vita_mod::encodeMacroOrder(order_)));
+}
+
+void MacroKnobSection::refresh() {
+  if (!synth_ || editing_) return;
+  auto next = vita_mod::decodeMacroOrder(synth_->getMacroRackOrder().toStdString());
+  bool changed = next != order_;
+  for (int i=0;i<vital::kNumMacros;++i) {
+    std::string name = "macro_control_" + std::to_string(i+1);
+    int connections = (int)synth_->getSourceConnections(name).size();
+    if (counts_[i] != connections) { changed = true; counts_[i] = connections; }
+    if ((connections || synth_->getNumModulations(name) || synth_->getControls().at(name)->value() != 0.0f) &&
+        std::find(next.begin(),next.end(),i)==next.end()) next.push_back(i);
+  }
+  changed = changed || next != order_;
+  if (!changed) return;
+  order_ = std::move(next);
+  saveOrder();
+  resized();
+  scrolled();
+}
+
+void MacroKnobSection::timerCallback() {
+  if (isShowing() && !ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()) refresh();
+}
+
+void MacroKnobSection::reset() {
+  SynthSection::reset();
+  refresh();
+}
+
+void MacroKnobSection::addMacro() {
+  refresh();
+  int slot = vita_mod::nextMacroSlot(order_);
+  if (slot < 0) return;
+  order_.push_back(slot);
+  saveOrder();
+  resized();
+  viewport_.setViewPosition(0, macros_[slot]->getY());
+  scrolled();
+}
+
+void MacroKnobSection::dragMacro(Point<int> screen) {
+  auto p = viewport_.getLocalPoint(nullptr,screen);
+  int edge = std::max(10, viewport_.getHeight()/12);
+  if (p.y < edge) viewport_.setViewPosition(0,viewport_.getViewPositionY()-edge/2);
+  else if (p.y > viewport_.getHeight()-edge)
+    viewport_.setViewPosition(0,viewport_.getViewPositionY()+edge/2);
+}
+
+void MacroKnobSection::moveMacro(int slot, Point<int> screen) {
+  auto it = std::find(order_.begin(),order_.end(),slot);
+  if (it == order_.end()) return;
+  int y = content_.getLocalPoint(nullptr, screen).y;
+  auto next = order_;
+  next.erase(std::find(next.begin(),next.end(),slot));
+  auto dest = std::find_if(next.begin(),next.end(),[&](int i) {
+    return y < macros_[i]->getBounds().getCentreY();
+  });
+  next.insert(dest,slot);
+  if (next == order_) return;
+  order_ = std::move(next);
+  saveOrder();
+  resized();
+  scrolled();
+}
+
+void MacroKnobSection::removeMacro(int slot) {
+  auto it = std::find(order_.begin(),order_.end(),slot);
+  if (it == order_.end()) return;
+  auto* gui = findParentComponentOfClass<SynthGuiInterface>();
+  if (!gui) return;
+  editing_ = true;
+  std::string name = "macro_control_" + std::to_string(slot+1);
+  while (true) {
+    auto connections = synth_->getSourceConnections(name);
+    if (connections.empty()) break;
+    gui->disconnectModulation(connections.front());
+    if (synth_->getSourceConnections(name).size() >= connections.size()) break;
+  }
+  while (true) {
+    auto connections = synth_->getDestinationConnections(name);
+    if (connections.empty()) break;
+    gui->disconnectModulation(connections.front());
+    if (synth_->getDestinationConnections(name).size() >= connections.size()) break;
+  }
+  synth_->valueChangedInternal(name,0.f);
+  macros_[slot]->setValue(name,0.f,dontSendNotification);
+  synth_->setMacroName(slot,"MACRO " + String(slot+1));
+  macros_[slot]->reset();
+  counts_[slot] = 0;
+  order_.erase(it);
+  saveOrder();
+  editing_ = false;
+  resized();
+  scrolled();
+}
+
+void MacroKnobSection::paintBackground(Graphics& g) {
+  g.fillAll(findColour(Skin::kBackground,true));
+  g.saveState();
+  g.reduceClipRegion(viewport_.getBounds());
+  for (int slot : order_) {
+    auto* macro = macros_[slot].get();
+    paintChildShadow(g,macro);
+    paintChildBackground(g,macro);
+  }
+  g.restoreState();
+}
+
+void MacroKnobSection::scrolled() {
+  if (laying_out_ || !scroll_) return;
+  scroll_->setCurrentRange(viewport_.getViewPositionY(),viewport_.getHeight(),dontSendNotification);
+  repaintBackground();
+  if (auto* parent = findParentComponentOfClass<FullInterface>()) parent->modulationRackScrolled();
+}
+
+void MacroKnobSection::scrollBarMoved(ScrollBar*, double position) {
+  viewport_.setViewPosition(0,(int)position);
+}
+
+void MacroKnobSection::resized() {
+  if (getWidth() <= 0 || getHeight() <= 0) return;
+  laying_out_ = true;
+  int padding = std::max(1,(int)getPadding());
+  int scroll_width = std::max(6,(int)findValue(Skin::kLargePadding));
+  int width = std::max(1,getWidth()-scroll_width);
+  viewport_.setBounds(0,0,width,getHeight());
+  scroll_->setBounds(width,0,scroll_width,getHeight());
+  scroll_->setColor(findColour(Skin::kLightenScreen,true));
+  for (int i=0;i<vital::kNumMacros;++i)
+    macros_[i]->setVisible(std::find(order_.begin(),order_.end(),i)!=order_.end());
+  int y = 0;
+  for (int slot : order_) {
+    auto* macro = macros_[slot].get();
+    int h = macro->totalHeight(width,counts_[slot]);
+    macro->setBounds(0,y,width,h);
+    y += h + padding;
+  }
+  int footer_height = std::max(16,(int)findValue(Skin::kTextButtonHeight));
+  add_->setEnabled(order_.size() < vital::kNumMacros);
+  add_->setText(order_.size() < vital::kNumMacros ? "+ MACRO" : "FULL");
+  add_->setBounds(0,y,width,footer_height);
+  content_.setSize(width,std::max(getHeight(),y+footer_height+padding));
+  scroll_->setRangeLimits(0,content_.getHeight(),dontSendNotification);
+  scroll_->setCurrentRange(viewport_.getViewPositionY(),viewport_.getHeight(),dontSendNotification);
+  scroll_->setVisible(content_.getHeight()>viewport_.getHeight());
+  laying_out_ = false;
+  SynthSection::resized();
+}
+''')
+p = "src/interface/editor_sections/extra_mod_section.cpp"
+replace(p, 'std::make_unique<MacroKnobSection>("MACRO")', 'std::make_unique<MacroKnobSection>("MACRO", synth_data->synth)')
+replace(p, "  int macro_height = 4 * (2 * knob_section_height - widget_margin + padding) - padding;", '''  int macro_height = std::max(1, getHeight() - 2 * (knob_section_height - widget_margin) - padding);''')
+# Clip repaint of scrolled descendants to the entire rack.
+p = "src/interface/editor_sections/full_interface.cpp"
+replace(p, "  setting_all_values_ = false;\n  repaintSynthesisSection();", """  setting_all_values_ = false;
+  if (extra_mod_section_) repaintChildBackground(extra_mod_section_.get());
+  repaintSynthesisSection();""")
+replace(p, "  if (master_controls_interface_ && master_controls_interface_->isParentOf(child))", '''  if (extra_mod_section_ && extra_mod_section_->isParentOf(child))
+    child = extra_mod_section_.get();
+  if (master_controls_interface_ && master_controls_interface_->isParentOf(child))''')
+replace(p, "void FullInterface::repaintOpenGlBackground(OpenGlComponent* component) {", '''void FullInterface::repaintOpenGlBackground(OpenGlComponent* component) {
+  if (extra_mod_section_ && extra_mod_section_->isParentOf(component)) {
+    repaintChildBackground(extra_mod_section_.get());
+    return;
+  }''')
+p = "src/standalone/main.cpp"
+replace(p, '#include "pitch_phase_test.h"', '#include "pitch_phase_test.h"\n#include "macro_rack_test.h"')
+replace(p, '        std::cout << (ok ? "VitaMod rack self-test passed"', '''        bool macro_ok = vita_mod::macroRackTest();
+        synth.loadInitPreset();
+        macro_ok = macro_ok && synth.getMacroRackOrder().isEmpty() && controls.count("macro_control_8");
+        synth.setMacroRackOrder("815");
+        synth.setMacroName(7,"SCREAM");
+        controls["macro_control_8"]->set(.65f);
+        macro_ok = macro_ok && synth.connectModulation("macro_control_8","osc_1_level");
+        auto macro_state = synth.saveToJson();
+        synth.loadInitPreset();
+        macro_ok = macro_ok && synth.loadFromJson(macro_state) && synth.getMacroRackOrder()=="815" &&
+          synth.getMacroName(7)=="SCREAM" && std::abs(controls["macro_control_8"]->value()-.65f)<.001f &&
+          synth.isSourceConnected("macro_control_8");
+        synth.loadInitPreset();
+        macro_ok = macro_ok && synth.getMacroRackOrder().isEmpty() && !synth.isSourceConnected("macro_control_8");
+        std::cout << "Expandable macro rack state and modulation source: " << (macro_ok ? "passed" : "failed") << newLine;
+        ok = ok && macro_ok;
+        std::cout << (ok ? "VitaMod rack self-test passed"''')
+
 # Distinct preset feature version: older three-oscillator builds must reject
 # newer four-wavetable states rather than indexing beyond their old arrays.
 for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/JuceHeader.h",
@@ -3295,7 +3696,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.7.0").replace("0x10006", "0x10700").replace("1,0,6,0", "1,7,0,0"))
+    write(p, s.replace("1.0.6", "1.8.0").replace("0x10006", "0x10800").replace("1,0,6,0", "1,8,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:
