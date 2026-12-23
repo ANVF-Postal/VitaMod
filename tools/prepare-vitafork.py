@@ -2102,7 +2102,7 @@ replace(p, """  int action_x = 0;
 # Modular authoring model: shared, independent of the real-time audio thread.
 # The graph is not yet the DSP routing authority; native tests cover its contract.
 for filename in ("modular_patch_graph.h", "modular_patch_graph_test.h", "modular_patch_codec.h",
-                 "modular_audio_plan.h", "modular_audio_plan_test.h"):
+                 "modular_audio_plan.h", "modular_audio_plan_test.h", "modular_audio_editor.h", "modular_audio_editor_test.h"):
     write("src/synthesis/modules/" + filename,
           (Path(__file__).resolve().parent / "modular" / filename).read_text(encoding="utf-8"))
 
@@ -2499,10 +2499,152 @@ replace(p, '    { "filter_2_", "Filter 2", true },',
     { "filter_4_", "Filter 4", true },''')
 
 
+# Milestone 4a: graph-backed audio cable authoring in the actual synthesis rack.
+# Generate the header-only OpenGL overlay with the other modular sources.
+write("src/interface/editor_sections/audio_patch_overlay.h",
+      (Path(__file__).resolve().parent / "modular" / "audio_patch_overlay.h").read_text(encoding="utf-8"))
+
+for module, cls in [("oscillator_section", "OscillatorSection"), ("sample_section", "SampleSection")]:
+    p = "src/interface/editor_sections/" + module + ".h"
+    # Expose the existing route-control position as the output patch jack.
+    replace(p, "    void resized() override;", """    void resized() override;
+    Point<int> audioJackPoint() const;
+    void setCableRoutingMode(bool enabled);""")
+    replace(p, "    std::string destination_control_name_;",
+               "    bool cable_routing_mode_ = false;\n    std::string destination_control_name_;")
+    p = "src/interface/editor_sections/" + module + ".cpp"
+    replace(p, "void " + cls + "::resized() {", "Point<int> " + cls + "::audioJackPoint() const { return {" +
+            ("level_->getBounds().getCentreX()" if module=="oscillator_section" else "destination_selector_->getBounds().getCentreX()") +
+            ", destination_selector_->getBounds().getCentreY()}; }\n\n" + '''void ''' + cls + '''::setCableRoutingMode(bool enabled) {
+  cable_routing_mode_ = enabled;
+  destination_selector_->setVisible(!enabled);
+  destination_text_->setVisible(!enabled);
+  prev_destination_->setVisible(!enabled);
+  next_destination_->setVisible(!enabled);
+  prev_destination_->getGlComponent()->setVisible(!enabled);
+  next_destination_->getGlComponent()->setVisible(!enabled);
+}
+
+void ''' + cls + "::resized() {")
+    replace(p, "  g.fillRoundedRectangle(destination_selector_->getBounds().toFloat(), label_rounding);",
+               "  if (!cable_routing_mode_) g.fillRoundedRectangle(destination_selector_->getBounds().toFloat(), label_rounding);")
+
+p = "src/interface/editor_sections/filter_section.h"
+replace(p, '    void resized() override;', '''    void resized() override;
+    void setCableRoutingMode(bool enabled);
+    Point<int> audioJackPoint(bool input) {
+      int margin = std::max(9, getWidth() / 24);
+      return {input ? margin : getWidth() - margin, getHeight() - int(getKnobSectionHeight() / 2)};
+    }''')
+replace(p, '    bool specify_input_;', '    bool specify_input_;\n    bool cable_routing_mode_ = false;')
+p = "src/interface/editor_sections/filter_section.cpp"
+replace(p, '  if (!filter_input_) {\n    placeKnobsInArea(Rectangle<int>(0, knob_y, getWidth(), knob_section_height),',
+           '''  if (!filter_input_ || cable_routing_mode_) {
+    int jack_space = cable_routing_mode_ ? std::max(22, getWidth() / 12) : 0;
+    placeKnobsInArea(Rectangle<int>(jack_space, knob_y, std::max(1, getWidth()-2*jack_space), knob_section_height),''')
+replace(p, 'void FilterSection::resized() {', '''void FilterSection::setCableRoutingMode(bool enabled) {
+  if (cable_routing_mode_ == enabled) return;
+  cable_routing_mode_ = enabled;
+  auto set_button = [enabled](OpenGlToggleButton* button) {
+    if (button) {
+      button->setVisible(!enabled);
+      button->getGlComponent()->setVisible(!enabled);
+    }
+  };
+  for (auto* button : {osc1_input_.get(), osc2_input_.get(), osc3_input_.get(), osc4_input_.get(), sample_input_.get()})
+    set_button(button);
+  for (auto& button : extra_osc_inputs_) set_button(button.get());
+  if (filter_input_) {
+    filter_input_->setVisible(!enabled);
+    filter_input_->getGlComponent()->setVisible(!enabled);
+  }
+  if (getWidth()>0 && getHeight()>0) resized();
+}
+
+void FilterSection::resized() {''')
+
+p = "src/interface/editor_sections/synthesis_interface.h"
+replace(p, '#include "synth_section.h"', '#include "synth_section.h"\n#include "audio_patch_overlay.h"')
+replace(p, '    Component generator_content_, filter_content_;', '''    void refreshPatchMode();
+    void activatePatchMode();
+    void refreshPatchOverlay();
+    void editPatchSlot(const vita_mod::Module& spec, bool present);
+    void connectPatch(const vita_mod::Cable& cable);
+    void showPatchContext(Point<int> point, std::vector<vita_mod::Cable> matches);
+    void scrollForPatchDrag(Point<int> point);
+    bool publishPatch(const vita_mod::GraphState& state, bool notify=true);
+    void applyPatchMode(bool active);
+    Component generator_content_, filter_content_;
+    std::unique_ptr<AudioPatchOverlay> patch_overlay_;
+    std::unique_ptr<OpenGlToggleButton> patch_mode_button_;
+    vita_mod::GraphState visible_patch_;
+    Rectangle<int> patch_panel_;
+    bool patch_mode_ = false, setting_patch_values_ = false;
+    unsigned patch_revision_ = 0;''')
+p = "src/interface/editor_sections/synthesis_interface.cpp"
+replace(p, '#include "text_look_and_feel.h"', '#include "text_look_and_feel.h"\n#include "synth_gui_interface.h"')
+replace(p, '  setOpaque(false);', '''  patch_mode_button_ = std::make_unique<OpenGlToggleButton>("Patch mode");
+  patch_mode_button_->setLookAndFeel(TextLookAndFeel::instance());
+  patch_mode_button_->setText("PATCH");
+  patch_mode_button_->setTooltip("Convert the current audio routing to editable patch cables.");
+  patch_mode_button_->setClickingTogglesState(false);
+  addAndMakeVisible(patch_mode_button_.get());
+  addOpenGlComponent(patch_mode_button_->getGlComponent());
+  patch_mode_button_->onClick = [this] { activatePatchMode(); };
+  patch_overlay_ = std::make_unique<AudioPatchOverlay>();
+  addOpenGlComponent(patch_overlay_.get());
+  patch_overlay_->setVisible(false);
+  patch_overlay_->onConnect = [this](const vita_mod::Cable& c) { connectPatch(c); };
+  patch_overlay_->onContext = [this](Point<int> point, std::vector<vita_mod::Cable> matches) {
+    showPatchContext(point, std::move(matches));
+  };
+  patch_overlay_->onDragScroll = [this](Point<int> point) { scrollForPatchDrag(point); };
+  setOpaque(false);''')
+replace(p, '  if (button->getName().endsWith("_rack_present")) updateRackVisibility();', '''  if (button->getName().endsWith("_rack_present") && !setting_patch_values_) {
+    if (patch_mode_) {
+      for (int i=0;i<vital::kNumOscillators;++i)
+        if (button==oscillator_presence_[i].get()) editPatchSlot(vita_mod::audioModule(vita_mod::Kind::Oscillator,i),button->getToggleState());
+      for (int i=0;i<vital::kNumFilters;++i)
+        if (button==filter_presence_[i].get()) editPatchSlot(vita_mod::audioModule(vita_mod::Kind::Filter,i),button->getToggleState());
+    }
+    updateRackVisibility();
+  }''')
+replace(p, '  SynthSection::setAllValues(controls);\n  updateRackVisibility();', '''  setting_patch_values_ = true;
+  SynthSection::setAllValues(controls);
+  setting_patch_values_ = false;
+  refreshPatchMode();
+  updateRackVisibility();''')
+replace(p, '  filter_scroll_->setCurrentRange(filter_viewport_.getViewPositionX(), filter_viewport_.getWidth(), dontSendNotification);\n  repaintBackground();',
+           '  filter_scroll_->setCurrentRange(filter_viewport_.getViewPositionX(), filter_viewport_.getWidth(), dontSendNotification);\n  refreshPatchOverlay();\n  repaintBackground();')
+replace(p, '  filter_viewport_.setBounds(0, filter_y, getWidth(), filter_height);', '''  int patch_width = std::max(64, getWidth()/9);
+  int filter_rack_width = std::max(1,getWidth()-patch_width-padding);
+  filter_viewport_.setBounds(0, filter_y, filter_rack_width, filter_height);
+  if (patch_mode_button_) {
+    patch_mode_button_->setBounds(filter_rack_width+padding,filter_y,patch_width,heading);
+    patch_panel_ = Rectangle<int>(filter_rack_width+padding,filter_y+heading+padding,
+                                 patch_width,std::max(1,filter_height-heading-padding));
+  }
+  if (patch_overlay_) patch_overlay_->setBounds(getLocalBounds());''')
+replace(p, '  int filter_width = std::max((getWidth() - padding) / 2, knob * 5);',
+           '  int filter_width = std::max((filter_rack_width - padding) / 2, knob * 5);')
+replace(p, '  int total_filter = std::max(getWidth(), x - padding);',
+           '  int total_filter = std::max(filter_rack_width, x - padding);')
+replace(p, '  filter_scroll_->setBounds(0, filter_y + filter_height + 1, getWidth(), scroll - 2);',
+           '  filter_scroll_->setBounds(0, filter_y + filter_height + 1, filter_rack_width, scroll - 2);')
+replace(p, '  filter_scroll_->setCurrentRange(filter_viewport_.getViewPositionX(), getWidth(), dontSendNotification);',
+           '  filter_scroll_->setCurrentRange(filter_viewport_.getViewPositionX(), filter_rack_width, dontSendNotification);')
+replace(p, '  laying_out_ = false;\n  SynthSection::resized();', 
+           '  laying_out_ = false;\n  SynthSection::resized();\n  refreshPatchOverlay();')
+replace(p, '  if (isShowing()) {\n    for (int i = 0; i < vital::kNumOscillators; ++i)',
+           '  if (isShowing()) {\n    refreshPatchMode();\n    for (int i = 0; i < vital::kNumOscillators; ++i)')
+# Append separate code kept in a repo file for review.
+write(p, read(p) + "\n" + (Path(__file__).resolve().parent / "modular" / "audio_patch_rack_impl.inc").read_text(encoding="utf-8"))
+
+
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
 p = "src/standalone/main.cpp"
-replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "modular_patch_graph_test.h"\n#include "modular_patch_codec.h"\n#include "modular_audio_plan_test.h"\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
+replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "modular_patch_graph_test.h"\n#include "modular_patch_codec.h"\n#include "modular_audio_plan_test.h"\n#include "modular_audio_editor_test.h"\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
 replace(p, '      else if (command.contains(" --help ") || command.contains(" -h ")) {',
         '''      else if (command.contains(" --rack-test ")) {
         struct RackTestSynth : HeadlessSynth {
@@ -2515,6 +2657,8 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
         bool graph_ok = vita_mod::modularPatchGraphSelfTest();
         bool codec_ok = vita_mod::modularPatchCodecSelfTest<json>();
         bool audio_plan_ok = vita_mod::modularAudioPlanSelfTest();
+        bool audio_editor_ok = vita_mod::modularAudioEditorSelfTest();
+        std::cout << "Patch editor legacy conversion and slot edits: " << (audio_editor_ok ? "passed" : "failed") << newLine;
         std::cout << "Compiled modular audio plan: " << (audio_plan_ok ? "passed" : "failed") << newLine;
         std::cout << "Modular patch graph: " << (graph_ok ? "passed" : "failed") << newLine;
         std::cout << "Modular patch snapshot codec: " << (codec_ok ? "passed" : "failed") << newLine;
@@ -2875,7 +3019,7 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
           std::cout << "Four-filter routing and state: " << (four_ok ? "passed" : "failed") << newLine;
           ok=ok && four_ok;
         }
-        ok = ok && planner_ok && graph_ok && codec_ok && audio_plan_ok;
+        ok = ok && planner_ok && graph_ok && codec_ok && audio_plan_ok && audio_editor_ok;
         std::cout << (ok ? "VitaMod rack self-test passed" : "VitaMod rack self-test failed") << newLine;
         setApplicationReturnValue(ok ? 0 : 1);
         quit();
@@ -2890,7 +3034,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.4.0").replace("0x10006", "0x10400").replace("1,0,6,0", "1,4,0,0"))
+    write(p, s.replace("1.0.6", "1.5.0").replace("0x10006", "0x10500").replace("1,0,6,0", "1,5,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:
