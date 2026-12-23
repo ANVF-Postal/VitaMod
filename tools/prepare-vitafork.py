@@ -2690,7 +2690,7 @@ replace(p, '    for (std::size_t i = 0; i < plan.count; ++i)\n      getLocalProc
       poly_float* levelled = oscillators_[dest]->output(OscillatorModule::kLevelled)->buffer;
       float depth = routing.amplitudeDepth(dest);
       for (int n = 0; n < num_samples; ++n)
-        levelled[n] = levelled[n] * (1.0f + utils::clamp(modulation[n],-1.0f,1.0f)*depth);
+        levelled[n] = levelled[n] * (poly_float(1.0f) + utils::clamp(modulation[n],-1.0f,1.0f)*depth);
     }''')
 replace(p, '    vita_mod::AudioPlan routing;\n    if (audio_routing_) routing = *audio_routing_;\n    static_assert',
            '    static_assert')
