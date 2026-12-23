@@ -4458,6 +4458,242 @@ replace(p, 'synth.getOscillatorRackOrder()=="38124567";', 'synth.getOscillatorRa
 replace(p, 'ordered_state.erase("vitamod_oscillator_order");', 'ordered_state.erase("vitamod_oscillator_order");\n        ordered_state.erase("vitamod_filter_order");')
 replace(p, 'synth.loadFromJson(ordered_state) && synth.getOscillatorRackOrder()=="123456789";', 'synth.loadFromJson(ordered_state) && synth.getOscillatorRackOrder()=="123456789" && synth.getFilterRackOrder()=="1234";')
 
+# Rack context actions and compact wheel sections.
+p = "src/interface/editor_sections/synthesis_interface.h"
+replace(p, "    void editPatchSlot(const vita_mod::Module& spec, bool present);", """    void editPatchSlot(const vita_mod::Module& spec, bool present);
+    void showRemoveModule(Component* anchor, Point<int> position, bool filter, int slot);
+    std::unique_ptr<RackGrabHandle> oscillator_title_actions_[vital::kNumOscillators];""")
+p = "src/interface/editor_sections/synthesis_interface.cpp"
+replace(p, '#include "synth_gui_interface.h"', '#include "synth_gui_interface.h"\n#include "modulation_connection_processor.h"')
+replace(p, "    grab->onDrop=[this](Point<int> screen){dropOscillator(screen);};", """    grab->onDrop=[this](Point<int> screen){dropOscillator(screen);};
+    grab->onContext=[this,grab,i](const MouseEvent& e){showRemoveModule(grab,e.getPosition(),false,i);};
+    auto& title=oscillator_title_actions_[i];
+    title=std::make_unique<RackGrabHandle>(false,false);
+    oscillators_[i]->addAndMakeVisible(title.get());
+    title->setMouseCursor(MouseCursor::NormalCursor);
+    title->onContext=[this,i](const MouseEvent& e){showRemoveModule(oscillator_title_actions_[i].get(),e.getPosition(),false,i);};""")
+replace(p, "    grip->onDrop=[this](Point<int> screen){dropFilter(screen);};", """    grip->onDrop=[this](Point<int> screen){dropFilter(screen);};
+    grip->onContext=[this,grip,i](const MouseEvent& e){showRemoveModule(grip,e.getPosition(),true,i);};""")
+replace(p, "    presence->setVisible(present);\n    presence->getGlComponent()->setVisible(present);", """    presence->setVisible(false);
+    presence->getGlComponent()->setVisible(false);""",2)
+replace(p, "    editor->setBounds(0, y, generator_width, card_height);", """    editor->setBounds(0, y, generator_width, card_height);
+    int title_width=std::max(1,(int)editor->findValue(Skin::kTitleWidth));
+    oscillator_title_actions_[i]->setBounds(0,title_width,title_width,std::max(1,card_height-title_width));
+    oscillator_title_actions_[i]->toFront(false);""")
+s=read(p)
+start=s.index("  int actions = 0;\n",s.index("void SynthesisInterface::resized()"))
+end=s.index("  int total_generator",start)
+s=s[:start]+'''  int actions=0;
+  for(int i=0;i<vital::kNumOscillators;++i)
+    if(oscillator_presence_[i]->getToggleState()) ++actions;
+  bool available=actions<vital::kNumOscillators;
+  add_oscillator_->setVisible(available);
+  add_oscillator_->getGlComponent()->setVisible(available);
+  if(available) {
+    add_oscillator_->setBounds(0,y,std::max(1,button_width-padding),heading);
+    y+=heading+padding;
+  }
+'''+s[end:]
+write(p,s)
+replace(p, "int filter_card_height=std::max(1,filter_height-heading-padding);","int filter_card_height=filter_height;")
+replace(p, "      presence->setBounds(x,filter_card_height+padding,filter_width,heading);\n","")
+replace(p, "  for(int i:filter_drag_order_) filter_presence_[i]->setTopLeftPosition(filterAt(i)->getX(),filter_presence_[i]->getY());\n","")
+replace(p, """  g.restoreState();
+  paintOpenGlChildrenBackgrounds(g);""", """  if(!patch_panel_.isEmpty()) {
+    auto terminals=getLocalArea(&filter_content_,patch_panel_);
+    int gap=std::max(1,(int)getPadding());
+    int h=std::max(1,(terminals.getHeight()-gap)/2);
+    for(int i=0;i<2;++i) {
+      Rectangle<int> card(terminals.getX(),terminals.getY()+i*(h+gap),terminals.getWidth(),h);
+      g.setColour(oscillators_[0]->findColour(Skin::kBody,true));
+      g.fillRoundedRectangle(card.toFloat(),findValue(Skin::kBodyRounding));
+      setLabelFont(g);
+      g.setColour(findColour(Skin::kBodyText,true));
+      g.drawText(i==0?"OUT":"FX 1",card.withTrimmedLeft(23),Justification::centred,false);
+    }
+  }
+  g.restoreState();
+  paintOpenGlChildrenBackgrounds(g);""")
+replace(p, """    int x=terminals.getX()+14;
+    add(boundModule(visible_patch_,audioModule(Kind::Master)),true,{x,terminals.getY()+terminals.getHeight()/3},filter_viewport_.getBounds(),neutral,"OUT",0.f,"",{},terminals,3);
+    add(boundModule(visible_patch_,audioModule(Kind::FxLane)),true,{x,terminals.getY()+2*terminals.getHeight()/3},filter_viewport_.getBounds(),neutral,"FX 1",0.f,"",{},terminals,3);""", """    int gap=std::max(1,(int)getPadding());
+    int h=std::max(1,(terminals.getHeight()-gap)/2);
+    for(int i=0;i<2;++i) {
+      Rectangle<int> card(terminals.getX(),terminals.getY()+i*(h+gap),terminals.getWidth(),h);
+      add(boundModule(visible_patch_,audioModule(i==0?Kind::Master:Kind::FxLane)),true,
+          {card.getX()+10,card.getCentreY()},filter_viewport_.getBounds(),neutral,String(),0.f,"",{},card,1);
+    }""")
+s=read(p)
+s+='''
+
+void SynthesisInterface::showRemoveModule(Component* anchor,Point<int> position,bool filter,int slot) {
+  PopupItems options;
+  options.addItem(1,filter?"Remove filter":"Remove oscillator");
+  showPopupSelector(anchor,position,options,[this,filter,slot](int id) {
+    if(id!=1) return;
+    auto* presence=filter?filter_presence_[slot].get():oscillator_presence_[slot].get();
+    if(!presence->getToggleState()) return;
+    if(auto* gui=findParentComponentOfClass<SynthGuiInterface>()) {
+      std::string prefix=std::string(filter?"filter_":"osc_")+std::to_string(slot+1)+"_";
+      auto connections=rack_synth_->getModulationConnections();
+      std::vector<std::pair<std::string,std::string>> remove;
+      for(auto* c:connections)
+        if(c->destination_name.compare(0,prefix.size(),prefix)==0)
+          remove.emplace_back(c->source_name,c->destination_name);
+      for(const auto& c:remove) gui->disconnectModulation(c.first,c.second);
+    }
+    presence->setToggleState(false,sendNotificationSync);
+  });
+}
+'''
+write(p,s)
+# Modulator removal: both the glance tab and the main editor's header.
+p="src/interface/editor_components/modulation_button.h"
+replace(p,"    std::function<void(int)> onReorder;","    std::function<void(int)> onReorder;\n    std::function<void()> onRemove;")
+p="src/interface/editor_components/modulation_button.cpp"
+replace(p,"if (connections.empty() && !onReorder)","if (connections.empty() && !onReorder && !onRemove)")
+replace(p,'    std::string disconnect = "Disconnect from ";','    if(onRemove) options.addItem(100002,"Remove modulator");\n    std::string disconnect = "Disconnect from ";')
+replace(p,"      if (onReorder && (selection == 100000 || selection == 100001))","      if (onRemove && selection == 100002) onRemove();\n      else if (onReorder && (selection == 100000 || selection == 100001))")
+p="src/interface/editor_sections/modulation_interface.h"
+replace(p,'#include "synth_section.h"','#include "synth_section.h"\n#include "rack_drag_ui.h"')
+replace(p,"    void addModulator(int group);","""    void addModulator(int group);
+    void removeModulator(ModulationButton* button);
+    void createHeaderAction(ModulationButton* button);
+    std::map<ModulationButton*,std::unique_ptr<RackGrabHandle>> header_actions_;
+    bool removing_=false;""")
+p="src/interface/editor_sections/modulation_interface.cpp"
+replace(p,"    button->onReorder = [this, button](int direction) { moveSourceTab(button, direction); };","""    button->onReorder = [this, button](int direction) { moveSourceTab(button, direction); };
+    button->onRemove=[this,button]{removeModulator(button);};
+    createHeaderAction(button);""",3)
+replace(p,"    y += editor_heading_height_;\n    editor->setBounds", """    header_actions_.at(button)->setBounds(0,y,rack_width,editor_heading_height_);
+    y += editor_heading_height_;
+    editor->setBounds""")
+replace(p,"      button->setVisible(visible);\n      if (auto* editor","      button->setVisible(visible);\n      header_actions_.at(button)->setVisible(visible);\n      if (auto* editor")
+replace(p,"if (!laying_out_ && revealUsedSources(false))","if (!laying_out_ && !removing_ && revealUsedSources(false))")
+s=read(p)
+s+='''
+void ModulationInterface::createHeaderAction(ModulationButton* button) {
+  auto action=std::make_unique<RackGrabHandle>(false,false);
+  auto* anchor=action.get();
+  rack_.addAndMakeVisible(anchor);
+  anchor->setVisible(false);
+  anchor->setMouseCursor(MouseCursor::NormalCursor);
+  anchor->onContext=[this,anchor,button](const MouseEvent& e) {
+    PopupItems options; options.addItem(1,"Remove modulator");
+    showPopupSelector(anchor,e.getPosition(),options,[this,button](int id){if(id==1) removeModulator(button);});
+  };
+  header_actions_.emplace(button,std::move(action));
+}
+
+void ModulationInterface::removeModulator(ModulationButton* button) {
+  if(removing_ || std::find(source_order_.begin(),source_order_.end(),button)==source_order_.end()) return;
+  auto* gui=findParentComponentOfClass<SynthGuiInterface>();
+  if(!gui || !synth_) return;
+  removing_=true;
+  const std::string name=button->getName().toStdString(),prefix=name+"_";
+  auto connections=synth_->getModulationConnections();
+  std::vector<std::pair<std::string,std::string>> remove;
+  for(auto* c:connections)
+    if(c->source_name==name || c->destination_name.compare(0,prefix.size(),prefix)==0)
+      remove.emplace_back(c->source_name,c->destination_name);
+  for(const auto& c:remove) gui->disconnectModulation(c.first,c.second);
+  // Restore the bounded DSP slot's default controls, so a removed source is
+  // not resurrected by the legacy preset discovery path after reload.
+  auto* editor=editorForSource(button);
+  for(const auto& c:synth_->getControls()) if(c.first.compare(0,prefix.size(),prefix)==0) {
+    float initial=vital::Parameters::getDetails(c.first).default_value;
+    synth_->valueChangedInternal(c.first,initial);
+    if(editor) editor->setValue(c.first,initial,dontSendNotification);
+  }
+  button->setActiveModulation(false);
+  button->select(false);
+  source_order_.erase(std::remove(source_order_.begin(),source_order_.end(),button),source_order_.end());
+  removing_=false;
+  resized();
+  sourceListScrolled(source_viewport_.getViewPositionY());
+  rackScrolled(rack_viewport_.getViewPositionY());
+  gui->notifyChange();
+}
+'''
+write(p,s)
+# Compact wheel source tiles; excessive connection rows scroll independently
+# rather than squeezing the macro rack to nothing.
+p="src/interface/editor_sections/extra_mod_section.h"
+replace(p,"class ExtraModSection : public SynthSection {","class ExtraModSection : public SynthSection, private Timer {")
+replace(p,"    std::unique_ptr<ModulationTabSelector> other_modulations_;","""    void timerCallback() override;
+    class WheelViewport : public Viewport {
+      public:
+        std::function<void()> changed;
+        void visibleAreaChanged(const Rectangle<int>& a) override {
+          Viewport::visibleAreaChanged(a);
+          if(changed) changed();
+        }
+    };
+    SynthBase* synth_=nullptr;
+    int wheel_counts_[2]={};
+    bool layout_wheels_=false;
+    WheelViewport wheel_viewport_;
+    std::unique_ptr<ModulationTabSelector> other_modulations_;""")
+replace(p,"class MacroKnobSection;","class MacroKnobSection;\nclass SynthBase;")
+p="src/interface/editor_sections/extra_mod_section.cpp"
+replace(p,'#include "synth_gui_interface.h"','#include "synth_gui_interface.h"\n#include "full_interface.h"')
+replace(p,'  other_modulations_->setVertical(true);','''  other_modulations_->setVertical(true);
+  other_modulations_->setExternalLayout(true);
+  synth_=synth_data->synth;
+  for(int i=0;i<2;++i) other_modulations_->getButton(i)->setCompactRows(true);
+  addAndMakeVisible(wheel_viewport_);
+  wheel_viewport_.setViewedComponent(other_modulations_.get(),false);
+  wheel_viewport_.setScrollBarsShown(false,false,true,false);
+  wheel_viewport_.changed=[this] {
+    if(layout_wheels_) return;
+    repaintBackground();
+    if(auto* full=findParentComponentOfClass<FullInterface>()) full->modulationRackScrolled();
+  };
+  startTimerHz(12);''')
+replace(p,'ExtraModSection::~ExtraModSection() { }','''ExtraModSection::~ExtraModSection() {
+  stopTimer();
+  wheel_viewport_.changed={};
+  wheel_viewport_.setViewedComponent(nullptr,false);
+}''')
+body(p,'void ExtraModSection::paintBackground(Graphics& g)', '''paintChildBackground(g,macro_knobs_.get());
+  g.saveState();
+  g.reduceClipRegion(wheel_viewport_.getBounds());
+  paintChildBackground(g,other_modulations_.get());
+  g.restoreState();''')
+replace(p,"paintTabShadow(g, other_modulations_->getBounds());","paintTabShadow(g, wheel_viewport_.getBounds());")
+body(p,'void ExtraModSection::resized()', '''if(getWidth()<=0 || getHeight()<=0) return;
+  layout_wheels_=true;
+  int padding=std::max(1,(int)getPadding());
+  int card_width=std::max(1,getWidth()-(int)findValue(Skin::kLargePadding));
+  int heights[2];
+  for(int i=0;i<2;++i) heights[i]=other_modulations_->getButton(i)->compactHeight(card_width,wheel_counts_[i]);
+  int total=heights[0]+heights[1]+padding;
+  int wheel_height=std::min(total,std::max(1,getHeight()*2/3));
+  int macro_height=std::max(1,getHeight()-wheel_height-padding);
+  macro_knobs_->setBounds(0,0,getWidth(),macro_height);
+  wheel_viewport_.setBounds(0,macro_height+padding,card_width,wheel_height);
+  other_modulations_->setSize(card_width,total);
+  other_modulations_->getButton(0)->setBounds(0,0,card_width,heights[0]);
+  other_modulations_->getButton(1)->setBounds(0,heights[0]+padding,card_width,heights[1]);
+  other_modulations_->setFontSize(getModFontSize());
+  layout_wheels_=false;
+  SynthSection::resized();''')
+s=read(p)
+s+='''
+void ExtraModSection::timerCallback() {
+  if(!synth_ || !isShowing()) return;
+  int counts[2]={(int)synth_->getSourceConnections("pitch_wheel").size(),
+                 (int)synth_->getSourceConnections("mod_wheel").size()};
+  if(counts[0]==wheel_counts_[0] && counts[1]==wheel_counts_[1]) return;
+  wheel_counts_[0]=counts[0]; wheel_counts_[1]=counts[1];
+  if(auto* full=findParentComponentOfClass<FullInterface>()) {
+    ScopedLock lock(full->rackGraphicsLock());
+    resized(); repaintBackground(); full->modulationRackScrolled();
+  }
+}
+'''
+write(p,s)
+
 # Distinct preset feature version: older three-oscillator builds must reject
 # newer four-wavetable states rather than indexing beyond their old arrays.
 for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/JuceHeader.h",
@@ -4466,7 +4702,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.10.0").replace("0x10006", "0x10a00").replace("1,0,6,0", "1,10,0,0"))
+    write(p, s.replace("1.0.6", "1.11.0").replace("0x10006", "0x10b00").replace("1,0,6,0", "1,11,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

@@ -87,28 +87,6 @@ class AudioPatchOverlay : public OpenGlImageComponent {
   }
   void paintToImage(Graphics& g) override {
 
-    for(const auto& c:graph_.cables) {
-      auto* a=find(c.from); auto* b=find(c.to);
-      if(!a || !b || (!a->visible && !b->visible)) continue;
-      bool highlight=(hovered_==a->endpoint || hovered_==b->endpoint);
-      auto path=curve(a->position,ringEndpoint(*a,*b));
-      float alpha=highlight?std::min(1.f,opacity_*1.25f):opacity_;
-      if(dragging_ && !(source_==c.from)) alpha*=0.35f;
-      if(!a->visible || !b->visible) alpha*=0.5f;
-      g.saveState();
-      if(c.from.module!=lifted_id_ && c.to.module!=lifted_id_) g.excludeClipRegion(lifted_);
-      g.setColour(Colours::black.withAlpha(alpha*0.55f));
-      g.strokePath(path,PathStrokeType(4.5f,PathStrokeType::curved,PathStrokeType::rounded));
-      g.setColour(a->color.withAlpha(alpha));
-      g.strokePath(path,PathStrokeType(highlight?3.6f:2.6f,PathStrokeType::curved,PathStrokeType::rounded));
-      g.restoreState();
-    }
-    if(dragging_) if(auto* a=find(source_)) {
-      auto* target=jackAt(pointer_);
-      Point<float> end=target&&isAllowed(target->endpoint)?ringEndpoint(*a,*target):pointer_;
-      g.setColour(a->color.withAlpha(0.95f));
-      g.strokePath(curve(a->position,end),PathStrokeType(3.f,PathStrokeType::curved,PathStrokeType::rounded));
-    }
     for(const auto& j:jacks_) if(j.visible && !j.occluded) {
       bool valid=dragging_ && isAllowed(j.endpoint);
       bool selected=dragging_ && source_==j.endpoint;
@@ -160,6 +138,30 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       }
       g.restoreState();
     }
+    // Cables sit above the sockets, including the live dragged cable.
+    for(const auto& c:graph_.cables) {
+      auto* a=find(c.from); auto* b=find(c.to);
+      if(!a || !b || (!a->visible && !b->visible)) continue;
+      bool highlight=(hovered_==a->endpoint || hovered_==b->endpoint);
+      auto path=curve(a->position,ringEndpoint(*a,*b));
+      float alpha=highlight?std::min(1.f,opacity_*1.25f):opacity_;
+      if(dragging_ && !(source_==c.from)) alpha*=0.35f;
+      if(!a->visible || !b->visible) alpha*=0.5f;
+      g.saveState();
+      if(c.from.module!=lifted_id_ && c.to.module!=lifted_id_) g.excludeClipRegion(lifted_);
+      g.setColour(Colours::black.withAlpha(alpha*0.55f));
+      g.strokePath(path,PathStrokeType(4.5f,PathStrokeType::curved,PathStrokeType::rounded));
+      g.setColour(a->color.withAlpha(alpha));
+      g.strokePath(path,PathStrokeType(highlight?3.6f:2.6f,PathStrokeType::curved,PathStrokeType::rounded));
+      g.restoreState();
+    }
+    if(dragging_) if(auto* a=find(source_)) {
+      auto* target=jackAt(pointer_);
+      Point<float> end=target&&isAllowed(target->endpoint)?ringEndpoint(*a,*target):pointer_;
+      g.setColour(a->color.withAlpha(0.95f));
+      g.strokePath(curve(a->position,end),PathStrokeType(3.f,PathStrokeType::curved,PathStrokeType::rounded));
+    }
+
   }
   void mouseMove(const MouseEvent& e) override { updateHover(e.position); }
   void mouseEnter(const MouseEvent& e) override { updateHover(e.position); }

@@ -9,6 +9,7 @@ class RackGrabHandle : public OpenGlImageComponent {
     setInterceptsMouseClicks(true,false);
     setMouseCursor(MouseCursor::DraggingHandCursor);
     setAlwaysOnTop(true);
+    setScissor(true);
   }
   std::function<void(Point<int>)> onStart,onDrag,onDrop;
   std::function<void(const MouseEvent&)> onContext;
