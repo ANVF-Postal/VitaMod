@@ -17,20 +17,42 @@ inline bool modularAudioPlanSelfTest() {
   AudioPlan plan;
   if(compileAudioPlan(g.state(),plan) || !link(fx,master) || !link(o,f2) ||
       !link(o,master) || !link(smp,f1) || !link(f2,f1) || !link(f1,fx)) return false;
-  if(!compileAudioPlan(g.state(),plan) || !plan.explicitRouting() || !plan.reverseFilters() ||
+  if(!compileAudioPlan(g.state(),plan) || !plan.explicitRouting() || plan.order(0)!=1 || plan.order(1)!=0 ||
       plan.generator(7)!=(AudioPlan::kFilter2|AudioPlan::kMaster) ||
       plan.generator(8)!=AudioPlan::kFilter1 || plan.filter(0)!=AudioPlan::kEffects ||
       plan.filter(1)!=AudioPlan::kFilter1 || plan.generator(0)) return false;
-  uint64_t saved=plan.word;
+  AudioPlan saved=plan;
   // Reject unsupported module and modulation without altering the old compiled plan.
   auto bad=g.add(testModule(K::Oscillator,S::Voice,"OSC 9","generators","osc_9",{{"out",P::AudioOut}}));
-  if(!bad || compileAudioPlan(g.state(),plan) || plan.word!=saved || !g.undo()) return false;
+  if(!bad || compileAudioPlan(g.state(),plan) || !(plan==saved) || !g.undo()) return false;
   if(!g.connect({{smp,"out"},{o,"pitch"},.5f}) || compileAudioPlan(g.state(),plan) ||
-      plan.word!=saved || !g.undo()) return false;
+      !(plan==saved) || !g.undo()) return false;
   // Empty graph explicitly mutes all generator routes, but still has master.
   PatchGraph empty;
   if(!empty.add(testModule(K::Master,S::Global,"OUT","destinations","",{{"in",P::AudioIn}})) ||
-      !compileAudioPlan(empty.state(),plan) || plan.word!=AudioPlan::kExplicit) return false;
+      !compileAudioPlan(empty.state(),plan) || plan.generators!=AudioPlan::kExplicit) return false;
+  AudioPlanExchange exchange;
+  AudioPlan read;
+  exchange.publish(saved);
+  if(!exchange.tryRead(read) || !(read==saved)) return false;
+  exchange.publish(plan);
+  if(!exchange.tryRead(read) || !(read==plan)) return false;
+  // Four-slot graph, with nontrivial execution order and parallel fanout.
+  PatchGraph chain;
+  auto gen=chain.add(testModule(K::Oscillator,S::Voice,"OSC","generators","osc_1",{{"out",P::AudioOut}}));
+  std::array<ModuleId,4> fs{};
+  for(int i=0;i<4;++i) {
+    Module m=testModule(K::Filter,S::Voice,"F","filters","",{{"in",P::AudioIn},{"out",P::AudioOut}});
+    m.host_binding="filter_"+std::to_string(i+1);
+    fs[i]=chain.add(m);
+  }
+  auto out=chain.add(testModule(K::Master,S::Global,"OUT","destinations","",{{"in",P::AudioIn}}));
+  auto connect=[&](ModuleId a,ModuleId b){return chain.connect({{a,"out"},{b,"in"},1.f});};
+  if(!connect(gen,fs[3]) || !connect(fs[3],fs[1]) || !connect(fs[3],fs[2]) ||
+      !connect(fs[1],fs[0]) || !connect(fs[2],fs[0]) || !connect(fs[0],out) ||
+      !compileAudioPlan(chain.state(),plan) || plan.order(0)!=3 || plan.order(1)!=1 ||
+      plan.order(2)!=2 || plan.order(3)!=0 || plan.filter(3)!=(AudioPlan::filterBit(1)|AudioPlan::filterBit(2)) ||
+      plan.filter(0)!=AudioPlan::kMaster) return false;
   return true;
 }
 } // namespace vita_mod

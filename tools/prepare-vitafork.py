@@ -2287,6 +2287,218 @@ replace(p, '  synth->checkOversampling();\n  \n  return true;', '''  synth->chec
   return true;''')
 
 
+# Milestone 3: four independently addressed voice filter cores, generic
+# topological routing schedule, and version-appended filter parameters.
+p = "src/common/synth_constants.h"
+replace(p, "constexpr int kNumFilters = 2;", "constexpr int kNumFilters = 4;")
+p = "src/common/synth_parameters.cpp"
+replace(p, '''    for (int filter = 0; filter < kNumFilters; ++filter)
+      addParameterGroup(rack_presence, 1, filter, kFilterIdPrefix, kFilterNamePrefix);''', '''    constexpr int kModularFilterVersion = 0x010400;
+    for (int filter = 0; filter < 2; ++filter)
+      addParameterGroup(rack_presence, 1, filter, kFilterIdPrefix, kFilterNamePrefix);
+    for (int filter = 2; filter < kNumFilters; ++filter)
+      addParameterGroup(rack_presence, 1, filter, kFilterIdPrefix, kFilterNamePrefix, kModularFilterVersion);''')
+replace(p, '''    for (int filter = 0; filter < kNumFilters; ++filter)
+      addParameterGroup(filter_parameter_list, num_filter_parameters, filter, kFilterIdPrefix, kFilterNamePrefix);''', '''    for (int filter = 0; filter < 2; ++filter)
+      addParameterGroup(filter_parameter_list, num_filter_parameters, filter, kFilterIdPrefix, kFilterNamePrefix);
+    // No obsolete input switches for graph-only slots.
+    for (int filter = 2; filter < kNumFilters; ++filter)
+      for (const auto& parameter : filter_parameter_list)
+        if (parameter.name.find("_input") == std::string::npos)
+          addParameterGroup(&parameter, 1, filter, kFilterIdPrefix, kFilterNamePrefix, kModularFilterVersion);''')
+replace(p, '    details_lookup_["filter_1_osc1_input"].default_value = 1.0f;', '''    for (int filter = 3; filter <= kNumFilters; ++filter) {
+      std::string prefix = "filter_" + std::to_string(filter);
+      details_lookup_[prefix + "_rack_present"].default_value = 0.0f;
+      details_lookup_[prefix + "_on"].default_value = 1.0f;
+    }
+    details_lookup_["filter_1_osc1_input"].default_value = 1.0f;''')
+p = "src/synthesis/modules/filter_module.cpp"
+replace(p, '    if (prefix_ == "filter_1" || prefix_ == "filter_2")\n      rack_present_ = createBaseControl(prefix_ + "_rack_present");', '''    for (int i = 1; i <= kNumFilters; ++i)
+      if (prefix_ == "filter_" + std::to_string(i))
+        rack_present_ = createBaseControl(prefix_ + "_rack_present");''')
+
+# Replace the one-word plan with a coherent, nonblocking two-word snapshot.
+p = "src/synthesis/synth_engine/sound_engine.h"
+replace(p, '#include <atomic>\n#include <cstdint>', '#include "modular_audio_plan.h"')
+replace(p, '''      void setModularAudioRouting(uint64_t plan) {
+        pending_audio_routing_.store(plan, std::memory_order_release);
+      }''', '''      void setModularAudioRouting(const vita_mod::AudioPlan& plan) {
+        pending_audio_routing_.publish(plan);
+      }''')
+replace(p, '''      std::atomic<uint64_t> pending_audio_routing_{0};
+      uint64_t active_audio_routing_ = 0;''', '''      vita_mod::AudioPlanExchange pending_audio_routing_;
+      vita_mod::AudioPlan active_audio_routing_;''')
+p = "src/synthesis/synth_engine/sound_engine.cpp"
+replace(p, '    active_audio_routing_ = pending_audio_routing_.load(std::memory_order_acquire);',
+           '    pending_audio_routing_.tryRead(active_audio_routing_);')
+p = "src/common/synth_base.cpp"
+replace(p, 'engine_->setModularAudioRouting(compiled.word);', 'engine_->setModularAudioRouting(compiled);')
+replace(p, 'engine_->setModularAudioRouting(0);', 'engine_->setModularAudioRouting(vita_mod::AudioPlan{});')
+
+p = "src/synthesis/modules/synth_voice_handler.h"
+replace(p, 'const uint64_t* audio_routing', 'const vita_mod::AudioPlan* audio_routing', 2)
+p = "src/synthesis/modules/synth_voice_handler.cpp"
+replace(p, 'const uint64_t* audio_routing', 'const vita_mod::AudioPlan* audio_routing')
+replace(p, '    filters_module_->plug(producers_->output(ProducersModule::kToFilter2), FiltersModule::kFilter2Input);', '''    filters_module_->plug(producers_->output(ProducersModule::kToFilter2), FiltersModule::kFilter2Input);
+    for (int i = 2; i < kNumFilters; ++i)
+      filters_module_->plug(producers_->output(ProducersModule::kToExtraFilter + i - 2),
+                            FiltersModule::kExtraFilterInput + i - 2);''')
+
+p = "src/synthesis/modules/producers_module.h"
+replace(p, '#include <cstdint>', '#include "modular_audio_plan.h"')
+replace(p, '        kDirectOut,\n        kNumOutputs', '        kDirectOut,\n        kToExtraFilter,\n        kNumOutputs = kToExtraFilter + kNumFilters - 2')
+replace(p, 'const uint64_t* plan', 'const vita_mod::AudioPlan* plan')
+replace(p, 'const uint64_t* audio_routing_', 'const vita_mod::AudioPlan* audio_routing_')
+p = "src/synthesis/modules/producers_module.cpp"
+replace(p, '    if (audio_routing_) routing.word = *audio_routing_;', '    if (audio_routing_) routing = *audio_routing_;')
+replace(p, '    if (routing.explicitRouting()) {', '''    // Clear every extra bus even in legacy mode, preventing stale graph data.
+    for (int i = 2; i < kNumFilters; ++i)
+      utils::zeroBuffer(output(kToExtraFilter + i - 2)->buffer, num_samples);
+    static_assert(kNumFilters == vita_mod::AudioPlan::kFilters, "Update modular filter slot map");
+    if (routing.explicitRouting()) {''')
+replace(p, '''        if (destinations & R::kFilter2) utils::addBuffers(filter2_output, filter2_output, buffer, num_samples);''', '''        if (destinations & R::kFilter2) utils::addBuffers(filter2_output, filter2_output, buffer, num_samples);
+        for (int i = 2; i < kNumFilters; ++i) if (destinations & R::filterBit(i)) {
+          auto* dest = output(kToExtraFilter + i - 2)->buffer;
+          utils::addBuffers(dest, dest, buffer, num_samples);
+        }''')
+
+p = "src/synthesis/modules/filters_module.h"
+replace(p, '#include <cstdint>', '#include "modular_audio_plan.h"')
+replace(p, '        kReset,\n        kNumInputs', '        kReset,\n        kExtraFilterInput,\n        kNumInputs = kExtraFilterInput + kNumFilters - 2')
+replace(p, 'void processExplicit(int num_samples, uint64_t word);', 'void processExplicit(int num_samples, const vita_mod::AudioPlan& routing);')
+replace(p, 'const uint64_t* plan', 'const vita_mod::AudioPlan* plan')
+replace(p, 'const uint64_t* audio_routing_', 'const vita_mod::AudioPlan* audio_routing_')
+replace(p, '      FilterModule* filter_2_;', '''      FilterModule* filter_2_;
+      FilterModule* extra_filters_[kNumFilters - 2]{};
+      std::shared_ptr<Output> extra_inputs_[kNumFilters - 2];''')
+replace(p, '        filter_2_input_->ensureBufferSize(oversample * kMaxBufferSize);', '''        filter_2_input_->ensureBufferSize(oversample * kMaxBufferSize);
+        for (auto& extra : extra_inputs_) extra->ensureBufferSize(oversample * kMaxBufferSize);''')
+p = "src/synthesis/modules/filters_module.cpp"
+replace(p, '    filter_2_input_ = std::make_shared<Output>();', '''    filter_2_input_ = std::make_shared<Output>();
+    for (auto& extra : extra_inputs_) extra = std::make_shared<Output>();''')
+replace(p, '    SynthModule::init();', '''    for (int i = 2; i < kNumFilters; ++i) {
+      auto* module = new FilterModule("filter_" + std::to_string(i + 1));
+      extra_filters_[i - 2] = module;
+      addSubmodule(module);
+      addProcessor(module);
+      module->plug(extra_inputs_[i - 2].get(), FilterModule::kAudio);
+      module->useInput(input(kReset), FilterModule::kReset);
+      module->useInput(input(kKeytrack), FilterModule::kKeytrack);
+      module->useInput(input(kMidi), FilterModule::kMidi);
+    }
+    SynthModule::init();''')
+body(p, '  void FiltersModule::processExplicit(int num_samples, uint64_t word)', '''
+    using R = vita_mod::AudioPlan;
+    Output* inputs[kNumFilters] = {filter_1_input_.get(), filter_2_input_.get()};
+    FilterModule* modules[kNumFilters] = {filter_1_, filter_2_};
+    for (int i = 2; i < kNumFilters; ++i) {
+      inputs[i] = extra_inputs_[i - 2].get();
+      modules[i] = extra_filters_[i - 2];
+    }
+    for (int i = 0; i < kNumFilters; ++i) {
+      inputs[i]->buffer = inputs[i]->owned_buffer.get();
+      int input_index = i < 2 ? kFilter1Input + i : kExtraFilterInput + i - 2;
+      utils::copyBuffer(inputs[i]->buffer, input(input_index)->source->buffer, num_samples);
+    }
+    auto* effects = output(kEffectsOut)->buffer;
+    auto* direct = output(kDirectOut)->buffer;
+    utils::zeroBuffer(effects, num_samples);
+    for (int step = 0; step < kNumFilters; ++step) {
+      int i = routing.order(step);
+      uint8_t destinations = routing.filter(i);
+      if (!destinations) continue;
+      getLocalProcessor(modules[i])->process(num_samples);
+      const auto* buffer = modules[i]->isOn() ? modules[i]->output()->buffer : inputs[i]->buffer;
+      for (int j = 0; j < kNumFilters; ++j)
+        if (destinations & R::filterBit(j))
+          utils::addBuffers(inputs[j]->buffer, inputs[j]->buffer, buffer, num_samples);
+      if (destinations & R::kEffects) utils::addBuffers(effects, effects, buffer, num_samples);
+      if (destinations & R::kMaster) utils::addBuffers(direct, direct, buffer, num_samples);
+    }
+  ''')
+replace(p, 'void FiltersModule::processExplicit(int num_samples, uint64_t word)', 
+           'void FiltersModule::processExplicit(int num_samples, const vita_mod::AudioPlan& routing)')
+replace(p, 'if (audio_routing_ && (*audio_routing_ & vita_mod::AudioPlan::kExplicit))',
+           'if (audio_routing_ && audio_routing_->explicitRouting())')
+
+# Extend the existing horizontal rack, leaving legacy route switches on
+# slots 1/2 only. Extra slots are graph-only until cable authoring arrives.
+p = "src/interface/editor_sections/synthesis_interface.h"
+replace(p, '    std::unique_ptr<OpenGlToggleButton> filter_presence_[2];',
+           '    std::unique_ptr<OpenGlToggleButton> filter_presence_[vital::kNumFilters];')
+replace(p, '    std::unique_ptr<FilterSection> filter_section_2_;', '''    std::unique_ptr<FilterSection> filter_section_2_;
+    std::unique_ptr<FilterSection> extra_filter_sections_[vital::kNumFilters - 2];
+    FilterSection* filterAt(int index) {
+      if (index == 0) return filter_section_1_.get();
+      if (index == 1) return filter_section_2_.get();
+      return extra_filter_sections_[index - 2].get();
+    }''')
+p = "src/interface/editor_sections/synthesis_interface.cpp"
+replace(p, '  filter_section_1_->addListener(this);', '''  filter_section_1_->addListener(this);
+  for (int i = 2; i < vital::kNumFilters; ++i) {
+    auto& editor = extra_filter_sections_[i - 2];
+    editor = std::make_unique<FilterSection>(i + 1, mono_modulations, poly_modulations);
+    addSubSection(editor.get(), false);
+    filter_content_.addAndMakeVisible(editor.get());
+    editor->addListener(this);
+  }''')
+replace(p, '  for (int i = 0; i < 2; ++i) {\n    filter_presence_[i] =',
+           '  for (int i = 0; i < vital::kNumFilters; ++i) {\n    filter_presence_[i] =')
+replace(p, '    filter_presence_[i]->setToggleState(true, dontSendNotification);',
+           '''    filter_presence_[i]->setToggleState(i < 2, dontSendNotification);
+    if (i >= 2) filter_presence_[i]->setTooltip("Graph-only filter: requires a modular audio connection.");''')
+replace(p, '''  if (section == filter_section_1_.get() || section == filter_section_2_.get())
+    filter_content_.addAndMakeVisible(section);''', '''  bool is_filter = false;
+  for (int i = 0; i < vital::kNumFilters; ++i)
+    if (section == filterAt(i)) is_filter = true;
+  if (is_filter)
+    filter_content_.addAndMakeVisible(section);''')
+replace(p, '''  for (auto* editor : {filter_section_1_.get(), filter_section_2_.get()})
+    if (editor->isVisible() && filter_content_.isParentOf(editor)) {''', '''  for (int i = 0; i < vital::kNumFilters; ++i) {
+    auto* editor = filterAt(i);
+    if (editor->isVisible() && filter_content_.isParentOf(editor)) {''')
+replace(p, '      paintChildBackground(g, editor);\n    }\n  g.restoreState();',
+           '      paintChildBackground(g, editor);\n    }\n  }\n  g.restoreState();')
+replace(p, '  for (int i = 0; i < 2; ++i) {\n    auto* presence = filter_presence_[i].get();',
+           '  for (int i = 0; i < vital::kNumFilters; ++i) {\n    auto* presence = filter_presence_[i].get();', 2)
+replace(p, '    auto* editor = i == 0 ? filter_section_1_.get() : filter_section_2_.get();',
+           '    auto* editor = filterAt(i);')
+# For extra filter controls the legacy routing callbacks must never misidentify
+# their filter as slot 2.
+replace(p, '  else\n    filter_section_1_->clearFilterInput();',
+           '  else if (section == filter_section_2_.get())\n    filter_section_1_->clearFilterInput();')
+replace(p, '  int filter_index = section == filter_section_1_.get() ? 0 : 1;',
+           '''  if (section != filter_section_1_.get() && section != filter_section_2_.get()) return;
+  int filter_index = section == filter_section_1_.get() ? 0 : 1;''', 2)
+
+p = "src/interface/editor_sections/filter_section.cpp"
+replace(p, '  cutoff_->setExtraModulationTarget(filter_response_.get());\n\n  osc1_input_',
+           '''  cutoff_->setExtraModulationTarget(filter_response_.get());
+
+  if (index <= 2) {
+  osc1_input_''')
+replace(p, '  specify_input_ = true;\n\n  preset_selector_', '  }\n  specify_input_ = true;\n\n  preset_selector_')
+replace(p, '  int inputs_width = 2 * component_width;', '''  if (!filter_input_) {
+    placeKnobsInArea(Rectangle<int>(0, knob_y, getWidth(), knob_section_height),
+                     { drive_.get(), mix_.get(), keytrack_.get() });
+    return;
+  }
+
+  int inputs_width = 2 * component_width;''')
+replace(p, 'void FilterSection::setOscillatorInput(int oscillator_index, bool input) {',
+           'void FilterSection::setOscillatorInput(int oscillator_index, bool input) {\n  if (!osc1_input_) return;')
+replace(p, '  sample_input_->setToggleState(input, dontSendNotification);',
+           '  if (sample_input_) sample_input_->setToggleState(input, dontSendNotification);')
+p = "src/interface/editor_sections/filter_section.h"
+replace(p, 'void clearFilterInput() { filter_input_->setToggleState(false, sendNotification); }',
+           'void clearFilterInput() { if (filter_input_) filter_input_->setToggleState(false, sendNotification); }')
+p = "src/interface/editor_sections/modulation_matrix.cpp"
+replace(p, '    { "filter_2_", "Filter 2", true },',
+           '''    { "filter_2_", "Filter 2", true },
+    { "filter_3_", "Filter 3", true },
+    { "filter_4_", "Filter 4", true },''')
+
+
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
 p = "src/standalone/main.cpp"
@@ -2566,6 +2778,102 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
           std::cout << "Modular routing preset round-trip: " << (graph_restored && malformed_rejected ? "passed" : "failed") << newLine;
           std::cout << "Modular DSP routing: " << (routing_ok ? "passed" : "failed") << newLine;
           ok = ok && routing_ok;
+          // Migrate the old 1.3 graph while the new physical slots are occupied.
+          auto previous_graph = graph_state;
+          previous_graph["synth_version"] = "1.3.0";
+          auto& previous_settings = previous_graph["settings"];
+          for (auto it = previous_settings.begin(); it != previous_settings.end();) {
+            if (it.key().compare(0,9,"filter_3_")==0 || it.key().compare(0,9,"filter_4_")==0)
+              it = previous_settings.erase(it);
+            else ++it;
+          }
+          controls["filter_3_rack_present"]->set(1.f);
+          controls["filter_4_rack_present"]->set(1.f);
+          bool four_ok = synth.loadFromJson(previous_graph) &&
+                         controls["filter_3_rack_present"]->value()<0.5f &&
+                         controls["filter_4_rack_present"]->value()<0.5f &&
+                         renderPeak()>0.05f;
+          // Test actual DSP attenuation through each of the new filter cores,
+          // not just nonzero output or a compiled graph.
+          auto rawNotePeak = [&]() {
+            engine->allSoundsOff();
+            engine->noteOn(60,0.7f,0,0);
+            float peak=livePeak();
+            engine->allSoundsOff();
+            return peak;
+          };
+          PatchGraph chain;
+          auto generator=chain.add(testModule(K::Oscillator,S::Voice,"OSC 8","generators","osc_8",{{"out",P::AudioOut}}));
+          std::array<ModuleId,4> filters{};
+          for (int i=0;i<4;++i) {
+            Module m=testModule(K::Filter,S::Voice,"Filter","filters","",{{"in",P::AudioIn},{"out",P::AudioOut}});
+            m.name="Filter "+std::to_string(i+1);
+            m.host_binding="filter_"+std::to_string(i+1);
+            filters[i]=chain.add(m);
+            controls[m.host_binding+"_rack_present"]->set(1.f);
+            controls[m.host_binding+"_on"]->set(0.f);
+            controls[m.host_binding+"_cutoff"]->set(8.f);
+            controls[m.host_binding+"_mix"]->set(1.f);
+          }
+          auto out=chain.add(testModule(K::Master,S::Global,"OUT","destinations","",{{"in",P::AudioIn}}));
+          auto chain_link=[&](ModuleId from,ModuleId to){return chain.connect(edge(from,to));};
+          auto chain_unlink=[&](ModuleId from,ModuleId to){return chain.disconnect(edge(from,to));};
+          for (int i=2;i<4;++i) {
+            four_ok=four_ok && chain_link(generator,filters[i]) && chain_link(filters[i],out) &&
+                             synth.setModularAudioGraph(chain.state());
+            float bypass_peak=rawNotePeak();
+            std::string prefix="filter_"+std::to_string(i+1);
+            controls[prefix+"_on"]->set(1.f);
+            float filtered_peak=rawNotePeak();
+            controls[prefix+"_on"]->set(0.f);
+            four_ok=four_ok && bypass_peak>0.0001f && filtered_peak>=0.f && filtered_peak<bypass_peak*0.7f;
+            std::cout << "Filter " << i+1 << " raw bypass/lowpass: " << bypass_peak << ", " << filtered_peak << newLine;
+            four_ok=four_ok && chain_unlink(generator,filters[i]) && chain_unlink(filters[i],out);
+          }
+          // Non-slot-ordered serial route: 4 -> 2 -> 3 -> 1 -> OUT.
+          for (int i=1;i<=4;++i) {
+            std::string prefix="filter_"+std::to_string(i);
+            controls[prefix+"_on"]->set(1.f);
+            controls[prefix+"_cutoff"]->set(100.f);
+          }
+          four_ok=four_ok && chain_link(generator,filters[3]) && chain_link(filters[3],filters[1]) &&
+                           chain_link(filters[1],filters[2]) && chain_link(filters[2],filters[0]) &&
+                           chain_link(filters[0],out) && synth.setModularAudioGraph(chain.state());
+          float four_serial=renderPeak();
+          synth.setPresetName("Four Filter Routing Demo");
+          auto four_state=synth.saveToJson();
+          if (command.contains(" --write-modular-demo ")) {
+            File demo = File::getCurrentWorkingDirectory().getChildFile("VitaMod-Four-Filter-Demo.vital");
+            four_ok=four_ok && demo.replaceWithText(four_state.dump());
+          }
+          // Keep the note on while disconnecting the terminal and restoring it.
+          engine->allSoundsOff();
+          engine->noteOn(60,0.7f,0,0);
+          float chain_before=livePeak();
+          four_ok=four_ok && chain_unlink(filters[0],out) && synth.setModularAudioGraph(chain.state());
+          float chain_muted=livePeak();
+          four_ok=four_ok && chain_link(filters[0],out) && synth.setModularAudioGraph(chain.state());
+          float chain_after=livePeak();
+          engine->allSoundsOff();
+          // Split filter 4 across two branches, then sum at filter 1.
+          four_ok=four_ok && chain_unlink(filters[1],filters[2]) && chain_link(filters[3],filters[2]) &&
+                           chain_link(filters[1],filters[0]) && synth.setModularAudioGraph(chain.state());
+          float four_parallel=renderPeak();
+          four_ok=four_ok && synth.loadFromJson(four_state) && synth.getModularAudioGraph(saved_graph) &&
+                           encodePatchGraph<json>(saved_graph)==four_state["vitamod_audio_graph"] &&
+                           controls["filter_3_rack_present"]->value()>0.5f &&
+                           controls["filter_4_rack_present"]->value()>0.5f && renderPeak()>0.05f;
+          synth.loadInitPreset();
+          four_ok=four_ok && controls["filter_3_rack_present"]->value()<0.5f &&
+                           controls["filter_4_rack_present"]->value()<0.5f &&
+                           !synth.getModularAudioGraph(saved_graph);
+          four_ok=four_ok && four_serial>0.05f && four_parallel>0.05f &&
+                           chain_before>0.0001f && chain_muted>=0.f && chain_muted<0.001f &&
+                           chain_after>0.0001f;
+          std::cout << "Four-filter serial/parallel: " << four_serial << ", " << four_parallel << newLine;
+          std::cout << "Four-filter held note: " << chain_before << ", " << chain_muted << ", " << chain_after << newLine;
+          std::cout << "Four-filter routing and state: " << (four_ok ? "passed" : "failed") << newLine;
+          ok=ok && four_ok;
         }
         ok = ok && planner_ok && graph_ok && codec_ok && audio_plan_ok;
         std::cout << (ok ? "VitaMod rack self-test passed" : "VitaMod rack self-test failed") << newLine;
@@ -2582,7 +2890,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.3.0").replace("0x10006", "0x10300").replace("1,0,6,0", "1,3,0,0"))
+    write(p, s.replace("1.0.6", "1.4.0").replace("0x10006", "0x10400").replace("1,0,6,0", "1,4,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

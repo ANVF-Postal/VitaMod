@@ -46,6 +46,7 @@ jobs:
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item $exe dist/
           Copy-Item VitaMod-Modular-Routing-Demo.vital dist/
+          Copy-Item VitaMod-Four-Filter-Demo.vital dist/
           Copy-Item fork-build-source/LICENSE dist/
           Copy-Item fork-build-source/VITAMOD-BUILD.txt dist/
           Copy-Item docs/Vital-fork-first-build.md dist/README.md

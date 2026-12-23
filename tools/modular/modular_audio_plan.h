@@ -2,24 +2,54 @@
 #pragma once
 #include "modular_patch_graph.h"
 #include <array>
+#include <atomic>
 
 namespace vita_mod {
-// Initial DSP bridge: eight oscillator slots, one sampler, two voice filters,
-// one existing global FX lane and a permanent master. Authoring graph can grow
-// independently; unsupported layouts are rejected, never silently truncated.
+// Bounded DSP bridge: eight oscillator slots, one sampler, four voice
+// filters, one global FX lane and master. Topological order is compiled
+// alongside the destination masks. Two words suffice for this capacity.
 struct AudioPlan {
-  static constexpr int kOscillators=8, kGenerators=9, kFilters=2;
-  static constexpr uint8_t kFilter1=1, kFilter2=2, kEffects=4, kMaster=8;
+  static constexpr int kOscillators=8, kGenerators=9, kFilters=4;
+  static constexpr int kMaskBits=kFilters+2;
+  static constexpr uint8_t filterBit(int slot) { return uint8_t(1u<<slot); }
+  static constexpr uint8_t kFilter1=1, kFilter2=2, kEffects=1u<<kFilters, kMaster=1u<<(kFilters+1);
   static constexpr uint64_t kExplicit=uint64_t(1)<<63;
-  uint64_t word=0; // zero = preserve legacy control-based routing
-  bool explicitRouting() const { return (word & kExplicit)!=0; }
-  uint8_t generator(int slot) const { return uint8_t((word>>(slot*4))&15); }
-  uint8_t filter(int slot) const { return uint8_t((word>>((kGenerators+slot)*4))&15); }
-  bool reverseFilters() const { return (filter(1)&kFilter1)!=0; }
+  static constexpr uint64_t kMask=(uint64_t(1)<<kMaskBits)-1;
+  uint64_t generators=0; // zero flag = preserve legacy routing
+  uint64_t filters=0;
+  bool explicitRouting() const { return (generators & kExplicit)!=0; }
+  uint8_t generator(int slot) const { return uint8_t((generators>>(slot*kMaskBits))&kMask); }
+  uint8_t filter(int slot) const { return uint8_t((filters>>(slot*kMaskBits))&kMask); }
+  int order(int step) const { return int((filters>>(kFilters*kMaskBits+step*2))&3); }
+  bool operator==(const AudioPlan& b) const { return generators==b.generators && filters==b.filters; }
 };
 
-// Compile outside audio thread. The fixed word is a complete, atomic plan
-// snapshot; render never reads authoring containers or acquires a graph lock.
+// Single serialized authoring writer, one audio reader. All fields are atomic
+// and sequentially consistent, so observing the same even sequence around
+// both words guarantees one publication. In-flight edit => keep prior plan;
+// no locks, waits, allocation, or unbounded retry on the audio thread.
+class AudioPlanExchange {
+  std::atomic<uint64_t> sequence_{0}, generators_{0}, filters_{0};
+ public:
+  void publish(const AudioPlan& plan) {
+    sequence_.fetch_add(1);
+    generators_.store(plan.generators);
+    filters_.store(plan.filters);
+    sequence_.fetch_add(1);
+  }
+  bool tryRead(AudioPlan& plan) const {
+    auto before=sequence_.load();
+    if(before&1u) return false;
+    AudioPlan next; next.generators=generators_.load(); next.filters=filters_.load();
+    if(before!=sequence_.load()) return false;
+    plan=next; return true;
+  }
+};
+static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "The audio plan requires lock-free 64-bit atomics");
+static_assert(AudioPlan::kGenerators*AudioPlan::kMaskBits<63, "Generator plan exceeds word");
+static_assert(AudioPlan::kFilters*AudioPlan::kMaskBits+AudioPlan::kFilters*2<=64, "Filter plan exceeds word");
+
+// Compile outside audio thread. No authoring containers are read by render.
 inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
   PatchGraph validated;
   if (!validated.load(state)) return false;
@@ -65,7 +95,7 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
     bindings.emplace(m.id,b);
   }
   if(!master) return false;
-  uint64_t packed=AudioPlan::kExplicit;
+  AudioPlan next; next.generators=AudioPlan::kExplicit;
   bool fx_to_master=false;
   for(const auto& cable:state.cables) {
     const auto& a=bindings.at(cable.from.module);
@@ -77,11 +107,30 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
       fx_to_master=true; continue;
     }
     if(a.source<0 || !b.destination) return false;
-    packed |= uint64_t(b.destination)<<(a.source*4);
+    if(a.source<AudioPlan::kGenerators)
+      next.generators |= uint64_t(b.destination)<<(a.source*AudioPlan::kMaskBits);
+    else
+      next.filters |= uint64_t(b.destination)<<((a.source-AudioPlan::kGenerators)*AudioPlan::kMaskBits);
   }
   // Existing global FX bus always feeds master. Require that explicit cable
   // whenever the lane exists rather than play an unconnected lane.
   if(fx && !fx_to_master) return false;
-  AudioPlan next; next.word=packed; result=next; return true;
+  // Deterministic Kahn topological sort. Include every physical slot in the
+  // fixed schedule; unused slots have zero outgoing mask and are skipped.
+  std::array<int,AudioPlan::kFilters> indegree{};
+  std::array<bool,AudioPlan::kFilters> done{};
+  for(int i=0;i<AudioPlan::kFilters;++i)
+    for(int j=0;j<AudioPlan::kFilters;++j)
+      if(next.filter(i)&AudioPlan::filterBit(j)) ++indegree[j];
+  for(int step=0;step<AudioPlan::kFilters;++step) {
+    int i=0;
+    for(;i<AudioPlan::kFilters;++i) if(!done[i] && !indegree[i]) break;
+    if(i==AudioPlan::kFilters) return false;
+    done[i]=true;
+    next.filters |= uint64_t(i)<<(AudioPlan::kFilters*AudioPlan::kMaskBits+step*2);
+    for(int j=0;j<AudioPlan::kFilters;++j)
+      if(next.filter(i)&AudioPlan::filterBit(j)) --indegree[j];
+  }
+  result=next; return true;
 }
 } // namespace vita_mod
