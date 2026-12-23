@@ -2099,10 +2099,16 @@ replace(p, """  int action_x = 0;
   y += ((actions + 3) / 4) * (heading + padding);""")
 
 
+# Modular authoring model: shared, independent of the real-time audio thread.
+# The graph is not yet the DSP routing authority; native tests cover its contract.
+for filename in ("modular_patch_graph.h", "modular_patch_graph_test.h", "modular_patch_codec.h"):
+    write("src/synthesis/modules/" + filename,
+          (Path(__file__).resolve().parent / "modular" / filename).read_text(encoding="utf-8"))
+
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
 p = "src/standalone/main.cpp"
-replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
+replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "modular_patch_graph_test.h"\n#include "modular_patch_codec.h"\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
 replace(p, '      else if (command.contains(" --help ") || command.contains(" -h ")) {',
         '''      else if (command.contains(" --rack-test ")) {
         struct RackTestSynth : HeadlessSynth {
@@ -2112,6 +2118,10 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
         RackTestSynth synth;
         synth.loadInitPreset();
         auto& controls = synth.getControls();
+        bool graph_ok = vita_mod::modularPatchGraphSelfTest();
+        bool codec_ok = vita_mod::modularPatchCodecSelfTest<json>();
+        std::cout << "Modular patch graph: " << (graph_ok ? "passed" : "failed") << newLine;
+        std::cout << "Modular patch snapshot codec: " << (codec_ok ? "passed" : "failed") << newLine;
         bool planner_ok = vital::oscillatorExecutionPlanSelfTest();
         std::cout << (planner_ok ? "Runtime oscillator plan: passed 625 graph configurations" :
                                   "Runtime oscillator plan: failed") << newLine;
@@ -2274,7 +2284,7 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
           std::cout << "OSC4 peak: " << audible << ", removed: " << muted
                     << ", filter: " << filtered << ", bypass: " << bypassed << newLine;
         }
-        ok = ok && planner_ok;
+        ok = ok && planner_ok && graph_ok && codec_ok;
         std::cout << (ok ? "VitaMod rack self-test passed" : "VitaMod rack self-test failed") << newLine;
         setApplicationReturnValue(ok ? 0 : 1);
         quit();
