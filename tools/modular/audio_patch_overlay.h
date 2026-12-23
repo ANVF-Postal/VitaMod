@@ -3,6 +3,7 @@
 #include "open_gl_image_component.h"
 #include "modular_audio_editor.h"
 #include <cmath>
+#include "cable_geometry.h"
 
 class AudioPatchOverlay : public OpenGlImageComponent {
  public:
@@ -13,6 +14,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     bool visible=false; // off-screen endpoints are clamped for cable continuation
     Colour color;
     String label; // only permanent destination jacks need text
+    float parameter_radius=0.f; // knob target, not a physical jack
   };
   std::function<void(const vita_mod::Cable&)> onConnect;
   std::function<void(Point<int>,std::vector<vita_mod::Cable>)> onContext;
@@ -23,19 +25,26 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     setAlwaysOnTop(true);
     setInterceptsMouseClicks(true,false);
     paintEntireComponent(false);
+    loadViewSettings();
   }
   void update(vita_mod::GraphState graph, std::vector<Jack> jacks, Rectangle<int> destination_panel) {
     graph_=std::move(graph); jacks_=std::move(jacks); destination_panel_=destination_panel;
     if(dragging_ && !find(source_)) cancelDrag();
     redrawImage(true);
   }
-  void setCableOpacity(float opacity) { opacity_=jlimit(0.15f,1.f,opacity); redrawImage(true); }
+  void setCableOpacity(float opacity) { opacity_=jlimit(0.05f,1.f,opacity); saveViewSettings(); redrawImage(true); }
+  void setCableStyle(vita_mod::CableStyle style) { style_=style; saveViewSettings(); redrawImage(true); }
+  vita_mod::CableStyle cableStyle() const { return style_; }
   float cableOpacity() const { return opacity_; }
   void cancelDrag() {
     dragging_=false; source_={}; allowed_.clear(); redrawImage(true);
   }
   bool hitTest(int x,int y) override {
-    if(dragging_ || jackAt(Point<float>(float(x),float(y)))) return true;
+    if(dragging_) return true;
+    auto* jack=jackAt(Point<float>(float(x),float(y)));
+    if(jack && !jack->parameter_radius) return true;
+    if(jack && ModifierKeys::getCurrentModifiersRealtime().isRightButtonDown())
+      for(const auto& c:graph_.cables) if(c.to==jack->endpoint) return true;
     // The transparent overlay must not obstruct underlying knobs. Cables are
     // context-selectable only with right click; the jack opens the same menu.
     if(ModifierKeys::getCurrentModifiersRealtime().isRightButtonDown())
@@ -71,6 +80,16 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       bool selected=dragging_ && source_==j.endpoint;
       bool connected=false;
       for(auto& c:graph_.cables) if(c.from==j.endpoint || c.to==j.endpoint) {connected=true;break;}
+      if(j.parameter_radius>0.f) {
+        if(!connected && !valid) continue;
+        Colour color=j.color;
+        for(const auto& c:graph_.cables) if(c.to==j.endpoint)
+          if(auto* source=find(c.from)) color=source->color;
+        float radius=j.parameter_radius;
+        g.setColour(color.withAlpha(valid?1.f:0.75f));
+        g.drawEllipse(Rectangle<float>(j.position.x-radius,j.position.y-radius,2*radius,2*radius),2.f);
+        continue;
+      }
       float r=valid||selected?7.f:5.5f;
       auto circle=Rectangle<float>(j.position.x-r,j.position.y-r,r*2,r*2);
       g.setColour(Colour(0xff202528)); g.fillEllipse(circle.expanded(2.f));
@@ -103,7 +122,14 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     if(!jack || jack->input) return;
     vita_mod::PatchGraph g;
     if(!g.load(graph_)) return;
-    source_=jack->endpoint; allowed_=g.compatibleDestinations(source_);
+    source_=jack->endpoint; allowed_.clear();
+    // Only advertise connections the real DSP compiler can execute.
+    for(const auto& dest:g.compatibleDestinations(source_)) {
+      auto candidate=graph_;
+      candidate.cables.push_back({source_,dest,1.f});
+      vita_mod::AudioPlan compiled;
+      if(vita_mod::compileAudioPlan(candidate,compiled)) allowed_.push_back(dest);
+    }
     pointer_=e.position; dragging_=true;
     redrawImage(true);
   }
@@ -118,8 +144,9 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     auto* jack=jackAt(e.position);
     vita_mod::Endpoint from=source_,to;
     if(jack && jack->input && isAllowed(jack->endpoint)) to=jack->endpoint;
+    float depth=jack && jack->parameter_radius>0.f ? 0.5f : 1.f;
     cancelDrag();
-    if(to.module && onConnect) onConnect({from,to,1.f});
+    if(to.module && onConnect) onConnect({from,to,depth});
   }
 
  private:
@@ -130,13 +157,33 @@ class AudioPatchOverlay : public OpenGlImageComponent {
   Point<float> pointer_;
   Rectangle<int> destination_panel_;
   bool dragging_=false;
-  float opacity_=0.78f;
+  float opacity_=0.75f;
+  vita_mod::CableStyle style_=vita_mod::CableStyle::Curved;
+  static File viewSettingsFile() {
+    return File::getSpecialLocation(File::userApplicationDataDirectory)
+        .getChildFile("VitaMod").getChildFile("cable-view.settings");
+  }
+  void loadViewSettings() {
+    auto file=viewSettingsFile();
+    if(!file.existsAsFile()) return;
+    auto values=StringArray::fromTokens(file.loadFileAsString(), " \r\n\t", "");
+    if(values.size()!=2) return;
+    if(values[0]=="0" || values[0]=="1" || values[0]=="2")
+      style_=static_cast<vita_mod::CableStyle>(values[0].getIntValue());
+    float alpha=values[1].getFloatValue();
+    if(std::isfinite(alpha) && alpha>=0.05f && alpha<=1.f) opacity_=alpha;
+  }
+  void saveViewSettings() const {
+    auto file=viewSettingsFile();
+    if(file.getParentDirectory().createDirectory().wasOk())
+      file.replaceWithText(String(int(style_))+" "+String(opacity_,3));
+  }
   const Jack* find(const vita_mod::Endpoint& endpoint) const {
     for(const auto& j:jacks_) if(j.endpoint==endpoint) return &j;
     return nullptr;
   }
   const Jack* jackAt(Point<float> point) const {
-    for(const auto& j:jacks_) if(j.visible && j.position.getDistanceFrom(point)<=10.f) return &j;
+    for(const auto& j:jacks_) if(j.visible && j.position.getDistanceFrom(point)<=std::max(10.f,j.parameter_radius)) return &j;
     return nullptr;
   }
   bool isAllowed(const vita_mod::Endpoint& e) const {
@@ -147,15 +194,11 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     if(jack) next=jack->endpoint;
     if(!(hovered_==next)) {hovered_=next; redrawImage(true);}
   }
-  static Path curve(Point<float> a,Point<float> b) {
+  Path curve(Point<float> a,Point<float> b) const {
+    auto shape=vita_mod::cableGeometry({a.x,a.y},{b.x,b.y},style_);
     Path p; p.startNewSubPath(a);
-    if(std::abs(a.y-b.y)<24.f) {
-      float sag=jlimit(12.f,50.f,std::abs(a.x-b.x)*0.20f+12.f);
-      p.cubicTo(a.x,a.y+sag,b.x,b.y+sag,b.x,b.y);
-    } else {
-      float reach=jlimit(18.f,130.f,std::abs(a.y-b.y)*0.45f);
-      p.cubicTo(a.x,a.y+reach,b.x,b.y-reach,b.x,b.y);
-    }
+    if(shape.straight) p.lineTo(b);
+    else p.cubicTo(shape.control1.x,shape.control1.y,shape.control2.x,shape.control2.y,b.x,b.y);
     return p;
   }
   std::vector<vita_mod::Cable> cablesAt(Point<float> point) const {

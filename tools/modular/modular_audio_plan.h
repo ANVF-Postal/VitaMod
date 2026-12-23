@@ -3,11 +3,12 @@
 #include "modular_patch_graph.h"
 #include <array>
 #include <atomic>
+#include <cmath>
 
 namespace vita_mod {
 // Bounded DSP bridge: eight oscillator slots, one sampler, four voice
 // filters, one global FX lane and master. Topological order is compiled
-// alongside the destination masks. Two words suffice for this capacity.
+// alongside the destination masks. Routing and amplitude modulation use four coherent words.
 struct AudioPlan {
   static constexpr int kOscillators=8, kGenerators=9, kFilters=4;
   static constexpr int kMaskBits=kFilters+2;
@@ -17,30 +18,47 @@ struct AudioPlan {
   static constexpr uint64_t kMask=(uint64_t(1)<<kMaskBits)-1;
   uint64_t generators=0; // zero flag = preserve legacy routing
   uint64_t filters=0;
+  // 16 bits per oscillator: 4-bit source+1 (0=none), signed depth encoded
+  // as biased 12-bit integer. Separate words are published with routing.
+  std::array<uint64_t,2> amplitude{};
+  int amplitudeSource(int dest) const {
+    return int((amplitude[dest/4]>>((dest%4)*16))&15u)-1;
+  }
+  float amplitudeDepth(int dest) const {
+    if(amplitudeSource(dest)<0) return 0.f;
+    return (float((amplitude[dest/4]>>((dest%4)*16+4))&4095u)-2047.f)/2047.f;
+  }
+  void setAmplitude(int dest,int source,float depth) {
+    uint64_t slot=uint64_t(source+1)|(uint64_t(std::lround(depth*2047.f)+2047)<<4);
+    int shift=(dest%4)*16;
+    amplitude[dest/4]=(amplitude[dest/4]&~(uint64_t(65535)<<shift))|(slot<<shift);
+  }
   bool explicitRouting() const { return (generators & kExplicit)!=0; }
   uint8_t generator(int slot) const { return uint8_t((generators>>(slot*kMaskBits))&kMask); }
   uint8_t filter(int slot) const { return uint8_t((filters>>(slot*kMaskBits))&kMask); }
   int order(int step) const { return int((filters>>(kFilters*kMaskBits+step*2))&3); }
-  bool operator==(const AudioPlan& b) const { return generators==b.generators && filters==b.filters; }
+  bool operator==(const AudioPlan& b) const { return generators==b.generators && filters==b.filters && amplitude==b.amplitude; }
 };
 
 // Single serialized authoring writer, one audio reader. All fields are atomic
 // and sequentially consistent, so observing the same even sequence around
-// both words guarantees one publication. In-flight edit => keep prior plan;
+// all words guarantees one publication. In-flight edit => keep prior plan;
 // no locks, waits, allocation, or unbounded retry on the audio thread.
 class AudioPlanExchange {
-  std::atomic<uint64_t> sequence_{0}, generators_{0}, filters_{0};
+  std::atomic<uint64_t> sequence_{0}, generators_{0}, filters_{0}, amplitude0_{0}, amplitude1_{0};
  public:
   void publish(const AudioPlan& plan) {
     sequence_.fetch_add(1);
     generators_.store(plan.generators);
     filters_.store(plan.filters);
+    amplitude0_.store(plan.amplitude[0]); amplitude1_.store(plan.amplitude[1]);
     sequence_.fetch_add(1);
   }
   bool tryRead(AudioPlan& plan) const {
     auto before=sequence_.load();
     if(before&1u) return false;
     AudioPlan next; next.generators=generators_.load(); next.filters=filters_.load();
+    next.amplitude[0]=amplitude0_.load(); next.amplitude[1]=amplitude1_.load();
     if(before!=sequence_.load()) return false;
     plan=next; return true;
   }
@@ -53,7 +71,7 @@ static_assert(AudioPlan::kFilters*AudioPlan::kMaskBits+AudioPlan::kFilters*2<=64
 inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
   PatchGraph validated;
   if (!validated.load(state)) return false;
-  struct Binding { int source=-1; uint8_t destination=0; std::string input,output; };
+  struct Binding { int source=-1; uint8_t destination=0; std::string input,output,amplitude; };
   std::map<ModuleId,Binding> bindings;
   std::set<int> used_sources;
   std::set<uint8_t> used_destinations;
@@ -86,6 +104,9 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
       } else if(p.kind==PortKind::AudioOut) {
         if(!b.output.empty()) return false;
         b.output=p.key;
+      } else if(m.kind==Kind::Oscillator && p.kind==PortKind::Parameter &&
+                p.audio_rate && p.key=="level") {
+        b.amplitude=p.key;
       }
     }
     if((b.source>=0 || m.id==fx)!=!b.output.empty() ||
@@ -100,6 +121,13 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
   for(const auto& cable:state.cables) {
     const auto& a=bindings.at(cable.from.module);
     const auto& b=bindings.at(cable.to.module);
+    if(!b.amplitude.empty() && cable.to.port==b.amplitude) {
+      if(a.source<0 || a.source>=AudioPlan::kGenerators || b.source<0 ||
+         b.source>=AudioPlan::kOscillators || cable.from.port!=a.output ||
+         a.output.empty() || next.amplitudeSource(b.source)>=0) return false;
+      next.setAmplitude(b.source,a.source,cable.amount);
+      continue;
+    }
     if(cable.from.port!=a.output || cable.to.port!=b.input ||
        a.output.empty() || b.input.empty() || cable.amount!=1.f) return false;
     if(cable.from.module==fx) {

@@ -2102,7 +2102,7 @@ replace(p, """  int action_x = 0;
 # Modular authoring model: shared, independent of the real-time audio thread.
 # The graph is not yet the DSP routing authority; native tests cover its contract.
 for filename in ("modular_patch_graph.h", "modular_patch_graph_test.h", "modular_patch_codec.h",
-                 "modular_audio_plan.h", "modular_audio_plan_test.h", "modular_audio_editor.h", "modular_audio_editor_test.h"):
+                 "modular_audio_plan.h", "modular_audio_plan_test.h", "modular_audio_editor.h", "modular_audio_editor_test.h", "amplitude_test.h", "cable_geometry.h"):
     write("src/synthesis/modules/" + filename,
           (Path(__file__).resolve().parent / "modular" / filename).read_text(encoding="utf-8"))
 
@@ -2641,10 +2641,69 @@ replace(p, '  if (isShowing()) {\n    for (int i = 0; i < vital::kNumOscillators
 write(p, read(p) + "\n" + (Path(__file__).resolve().parent / "modular" / "audio_patch_rack_impl.inc").read_text(encoding="utf-8"))
 
 
+# Milestone 4b: cable appearance settings independent of synth state.
+p = "src/interface/editor_sections/synthesis_interface.h"
+replace(p, '    void showPatchContext(Point<int> point, std::vector<vita_mod::Cable> matches);',
+           '    void showPatchContext(Point<int> point, std::vector<vita_mod::Cable> matches);\n    void showCableSettings();')
+replace(p, '    std::unique_ptr<OpenGlToggleButton> patch_mode_button_;',
+           '    std::unique_ptr<OpenGlToggleButton> patch_mode_button_, cable_settings_button_;')
+p = "src/interface/editor_sections/synthesis_interface.cpp"
+replace(p, '  patch_overlay_ = std::make_unique<AudioPatchOverlay>();', '''  cable_settings_button_ = std::make_unique<OpenGlToggleButton>("Cable settings");
+  cable_settings_button_->setLookAndFeel(TextLookAndFeel::instance());
+  cable_settings_button_->setText("CABLES");
+  cable_settings_button_->setTooltip("Cable style and opacity settings");
+  cable_settings_button_->setClickingTogglesState(false);
+  addAndMakeVisible(cable_settings_button_.get());
+  addOpenGlComponent(cable_settings_button_->getGlComponent());
+  cable_settings_button_->onClick = [this] { showCableSettings(); };
+  patch_overlay_ = std::make_unique<AudioPatchOverlay>();''')
+replace(p, '    patch_panel_ = Rectangle<int>(filter_rack_width+padding,filter_y+heading+padding,\n                                 patch_width,std::max(1,filter_height-heading-padding));',
+           '''    if(cable_settings_button_)
+      cable_settings_button_->setBounds(filter_rack_width+padding,filter_y+filter_height-heading,patch_width,heading);
+    patch_panel_ = Rectangle<int>(filter_rack_width+padding,filter_y+heading+padding,
+                                 patch_width,std::max(1,filter_height-2*(heading+padding)));''')
+
+# Milestone 4b: generator-to-oscillator amplitude modulation.
+p = "src/synthesis/modules/oscillator_execution_plan.h"
+replace(p, '      int second_dependency = -1;', '      int second_dependency = -1;\n      int amplitude_dependency = -1;')
+replace(p, '!ready(nodes[i].second_dependency)) continue;', '!ready(nodes[i].second_dependency) ||\n              !ready(nodes[i].amplitude_dependency)) continue;')
+p = "src/synthesis/modules/producers_module.cpp"
+replace(p, '    using Plan = OscillatorExecutionPlan<kNumOscillators>;',
+           '''    vita_mod::AudioPlan routing;
+    if (audio_routing_) routing = *audio_routing_;
+    using Plan = OscillatorExecutionPlan<kNumOscillators>;''')
+replace(p, '      if (!nodes[i].active) continue;', '''      if (!nodes[i].active) continue;
+      int am_source = routing.amplitudeSource(i);
+      if (routing.explicitRouting() && am_source >= 0 && am_source < kNumOscillators)
+        nodes[i].amplitude_dependency = am_source;''')
+replace(p, '    for (std::size_t i = 0; i < plan.count; ++i)\n      getLocalProcessor(oscillators_[plan.order[i]])->process(num_samples);',
+           '''    for (std::size_t i = 0; i < plan.count; ++i) {
+      int dest = plan.order[i];
+      getLocalProcessor(oscillators_[dest])->process(num_samples);
+      int source = routing.amplitudeSource(dest);
+      if (!routing.explicitRouting() || source < 0) continue;
+      // The output jack is the post-level stereo signal. Apply it at sample
+      // rate to the destination gain, retaining its existing knob/automation.
+      const poly_float* modulation = source == kNumOscillators ?
+          sampler_->output(SampleModule::kLevelled)->buffer :
+          oscillators_[source]->output(OscillatorModule::kLevelled)->buffer;
+      poly_float* levelled = oscillators_[dest]->output(OscillatorModule::kLevelled)->buffer;
+      float depth = routing.amplitudeDepth(dest);
+      for (int n = 0; n < num_samples; ++n)
+        levelled[n] = levelled[n] * (1.0f + utils::clamp(modulation[n],-1.0f,1.0f)*depth);
+    }''')
+replace(p, '    vita_mod::AudioPlan routing;\n    if (audio_routing_) routing = *audio_routing_;\n    static_assert',
+           '    static_assert')
+p = "src/interface/editor_sections/oscillator_section.h"
+replace(p, '    Point<int> audioJackPoint() const;', '    Point<int> audioJackPoint() const;\n    Rectangle<int> audioLevelBounds() const;')
+p = "src/interface/editor_sections/oscillator_section.cpp"
+replace(p, 'void OscillatorSection::setCableRoutingMode(bool enabled) {',
+           'Rectangle<int> OscillatorSection::audioLevelBounds() const { return level_->getBounds(); }\n\nvoid OscillatorSection::setCableRoutingMode(bool enabled) {')
+
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
 p = "src/standalone/main.cpp"
-replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "modular_patch_graph_test.h"\n#include "modular_patch_codec.h"\n#include "modular_audio_plan_test.h"\n#include "modular_audio_editor_test.h"\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
+replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "modular_patch_graph_test.h"\n#include "modular_patch_codec.h"\n#include "modular_audio_plan_test.h"\n#include "modular_audio_editor_test.h"\n#include "amplitude_test.h"\n#include "cable_geometry.h"\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
 replace(p, '      else if (command.contains(" --help ") || command.contains(" -h ")) {',
         '''      else if (command.contains(" --rack-test ")) {
         struct RackTestSynth : HeadlessSynth {
@@ -2658,6 +2717,10 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
         bool codec_ok = vita_mod::modularPatchCodecSelfTest<json>();
         bool audio_plan_ok = vita_mod::modularAudioPlanSelfTest();
         bool audio_editor_ok = vita_mod::modularAudioEditorSelfTest();
+        bool view_ok = vita_mod::cableGeometrySelfTest();
+        bool am_plan_ok = vita_mod::amplitudeSelfTest();
+        std::cout << "Cable styles: " << (view_ok ? "passed" : "failed") << newLine;
+        std::cout << "Amplitude modulation plan: " << (am_plan_ok ? "passed" : "failed") << newLine;
         std::cout << "Patch editor legacy conversion and slot edits: " << (audio_editor_ok ? "passed" : "failed") << newLine;
         std::cout << "Compiled modular audio plan: " << (audio_plan_ok ? "passed" : "failed") << newLine;
         std::cout << "Modular patch graph: " << (graph_ok ? "passed" : "failed") << newLine;
@@ -3018,8 +3081,58 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
           std::cout << "Four-filter held note: " << chain_before << ", " << chain_muted << ", " << chain_after << newLine;
           std::cout << "Four-filter routing and state: " << (four_ok ? "passed" : "failed") << newLine;
           ok=ok && four_ok;
+          // Native audio-rate gain test, including source-only generator,
+          // reverse physical slot dependency, signed depth and round trip.
+          synth.loadInitPreset();
+          controls["sample_on"]->set(0.f);
+          for (int i=1;i<=vital::kNumOscillators;++i) {
+            std::string prefix="osc_"+std::to_string(i);
+            controls[prefix+"_on"]->set(i==1 || i==8 ? 1.f : 0.f);
+            controls[prefix+"_rack_present"]->set(i==1 || i==8 ? 1.f : 0.f);
+            controls[prefix+"_level"]->set(i==8 ? 1.f : .7f);
+            controls[prefix+"_random_phase"]->set(0.f);
+          }
+          PatchGraph am;
+          auto carrier=am.add(audioModule(Kind::Oscillator,0));
+          auto modulator=am.add(audioModule(Kind::Oscillator,7));
+          auto am_out=am.add(audioModule(Kind::Master));
+          Cable am_cable{{modulator,"out"},{carrier,"level"},0.f};
+          bool am_ok=audioConnect(am,carrier,am_out) && am.connect(am_cable) &&
+                     synth.setModularAudioGraph(am.state());
+          auto measurePeak=[&]() {
+            engine->allSoundsOff(); engine->noteOn(60,.7f,0,0);
+            float settled=livePeak(), peak=0.f;
+            for(int block=0;block<64;++block) {
+              engine->process(64);
+              const auto* buffer=engine->output(0)->buffer;
+              for(int n=0;n<64;++n) {
+                float sample=buffer[n][0];
+                if(!std::isfinite(sample)) return -1.f;
+                peak=std::max(peak,std::abs(sample));
+              }
+            }
+            engine->allSoundsOff();
+            return settled<0.f ? -1.f : peak;
+          };
+          float am_zero=measurePeak();
+          am_ok=am_ok && am.setDepth(am_cable.from,am_cable.to,1.f) && synth.setModularAudioGraph(am.state());
+          float am_positive=measurePeak();
+          am_ok=am_ok && am.setDepth(am_cable.from,am_cable.to,-1.f) && synth.setModularAudioGraph(am.state());
+          float am_negative=measurePeak();
+          auto am_state=synth.saveToJson();
+          am_ok=am_ok && synth.loadFromJson(am_state) && synth.getModularAudioGraph(saved_graph) &&
+                encodePatchGraph<json>(saved_graph)==am_state["vitamod_audio_graph"];
+          controls["osc_8_on"]->set(0.f);
+          float am_off=measurePeak();
+          am_ok=am_ok && am_zero>0.0001f && am_positive>0.f && am_negative>0.f &&
+                std::max(am_positive,am_negative)>am_zero*1.01f &&
+                std::abs(am_off-am_zero)<am_zero*.15f;
+          std::cout << "Audio-rate gain baseline/positive/negative/source off: " << am_zero << ", "
+                    << am_positive << ", " << am_negative << ", " << am_off << newLine;
+          std::cout << "Audio-rate modulation DSP and state: " << (am_ok ? "passed" : "failed") << newLine;
+          ok=ok && am_ok;
         }
-        ok = ok && planner_ok && graph_ok && codec_ok && audio_plan_ok && audio_editor_ok;
+        ok = ok && planner_ok && graph_ok && codec_ok && audio_plan_ok && audio_editor_ok && view_ok && am_plan_ok;
         std::cout << (ok ? "VitaMod rack self-test passed" : "VitaMod rack self-test failed") << newLine;
         setApplicationReturnValue(ok ? 0 : 1);
         quit();
@@ -3034,7 +3147,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.5.0").replace("0x10006", "0x10500").replace("1,0,6,0", "1,5,0,0"))
+    write(p, s.replace("1.0.6", "1.6.0").replace("0x10006", "0x10600").replace("1,0,6,0", "1,6,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

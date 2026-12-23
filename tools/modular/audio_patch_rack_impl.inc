@@ -33,13 +33,21 @@ void SynthesisInterface::refreshPatchMode() {
   }
   // Older explicit demo graphs omitted disconnected visible modules. Add
   // their port identities without touching existing routes or slot state.
+  // 1.5 graphs contain only audio out on oscillators. Add the level
+  // destination without changing existing IDs, cable data or routing.
+  bool upgraded=false;
+  for(auto& m:state.modules) if(m.kind==vita_mod::Kind::Oscillator) {
+    bool has_level=false;
+    for(const auto& p:m.ports) if(p.key=="level") has_level=true;
+    if(!has_level) { m.ports.push_back({"level",vita_mod::PortKind::Parameter,true}); upgraded=true; }
+  }
   vita_mod::PatchGraph graph;
   if(!graph.load(state)) return;
   auto& controls=gui->getSynth()->getControls();
   auto present=[&](const std::string& key) {
     auto it=controls.find(key); return it!=controls.end() && it->second->value()>0.5f;
   };
-  bool changed=false, item=false;
+  bool changed=upgraded, item=false;
   using namespace vita_mod;
   for(int i=0;i<vital::kNumOscillators;++i)
     if(present("osc_"+std::to_string(i+1)+"_rack_present")) {
@@ -124,17 +132,29 @@ void SynthesisInterface::showPatchContext(Point<int> point, std::vector<vita_mod
   PopupItems options;
   for(size_t i=0;i<matches.size();++i)
     options.addItem(int(i+1),"Disconnect "+name(matches[i].from.module)+" > "+name(matches[i].to.module));
-  if(!matches.empty()) options.addItem(-1,"");
-  options.addItem(10001,"Cable opacity 25%");
-  options.addItem(10002,"Cable opacity 50%");
-  options.addItem(10003,"Cable opacity 75%");
-  options.addItem(10004,"Cable opacity 100%");
+  if(matches.empty()) return;
+  for(size_t i=0;i<matches.size();++i) if(matches[i].to.port=="level") {
+    PopupItems depth("Depth: "+name(matches[i].from.module)+" > "+name(matches[i].to.module));
+    for(int step=-4;step<=4;++step)
+      depth.addItem(1000+int(i)*9+step+4,std::to_string(step*25)+"%",
+                    std::abs(matches[i].amount-step*.25f)<0.001f);
+    options.addItem(depth);
+  }
   unsigned revision=patch_revision_;
   showPopupSelector(this,point,options,[this,matches,revision](int selection) {
-    if(selection>=10001 && selection<=10004) {
-      patch_overlay_->setCableOpacity(0.25f*(selection-10000)); return;
+    if(revision!=patch_revision_ || selection<=0) return;
+    if(selection>=1000) {
+      size_t index=size_t(selection-1000)/9;
+      if(index>=matches.size() || matches[index].to.port!="level") return;
+      float depth=float((selection-1000)%9-4)*.25f;
+      auto* gui=findParentComponentOfClass<SynthGuiInterface>();
+      vita_mod::GraphState state; vita_mod::PatchGraph graph;
+      if(gui && gui->getSynth()->getModularAudioGraph(state) && graph.load(state) &&
+          graph.setDepth(matches[index].from,matches[index].to,depth))
+        publishPatch(graph.state());
+      return;
     }
-    if(selection<=0 || size_t(selection)>matches.size() || revision!=patch_revision_) return;
+    if(size_t(selection)>matches.size()) return;
     auto* gui=findParentComponentOfClass<SynthGuiInterface>();
     vita_mod::GraphState state;
     vita_mod::PatchGraph graph;
@@ -162,21 +182,26 @@ void SynthesisInterface::refreshPatchOverlay() {
   if(!patch_overlay_ || !patch_mode_ || laying_out_ || getWidth()<=0 || getHeight()<=0) return;
   using namespace vita_mod;
   std::vector<AudioPatchOverlay::Jack> jacks;
-  auto add=[&](ModuleId id, bool input, Point<int> p, Rectangle<int> clip, Colour color, String label=String()) {
+  auto add=[&](ModuleId id, bool input, Point<int> p, Rectangle<int> clip, Colour color, String label=String(), float radius=0.f) {
     if(!id || clip.getWidth()<=0 || clip.getHeight()<=0) return;
-    Endpoint e=audioEndpoint(visible_patch_,id,input?PortKind::AudioIn:PortKind::AudioOut);
+    Endpoint e=audioEndpoint(visible_patch_,id,radius>0.f?PortKind::Parameter:(input?PortKind::AudioIn:PortKind::AudioOut));
     if(!e.module) return;
     bool visible=clip.reduced(3).contains(p);
     Point<float> pos(float(jlimit(clip.getX()+3,std::max(clip.getX()+3,clip.getRight()-4),p.x)),
                      float(jlimit(clip.getY()+3,std::max(clip.getY()+3,clip.getBottom()-4),p.y)));
-    jacks.push_back({e,pos,input,visible,color,label});
+    jacks.push_back({e,pos,input,visible,color,label,radius});
   };
   auto purple=Colour(0xffaf8af4), gold=Colour(0xffffb13c), neutral=Colour(0xffb6c0c3);
   for(int i=0;i<vital::kNumOscillators;++i) {
     auto* editor=oscillators_[i].get();
-    if(editor && editor->isVisible() && generator_content_.isParentOf(editor))
-      add(boundModule(visible_patch_,audioModule(Kind::Oscillator,i)),false,
-          getLocalPoint(editor,editor->audioJackPoint()),generator_viewport_.getBounds(),purple);
+    if(editor && editor->isVisible() && generator_content_.isParentOf(editor)) {
+      auto id=boundModule(visible_patch_,audioModule(Kind::Oscillator,i));
+      add(id,false,getLocalPoint(editor,editor->audioJackPoint()),generator_viewport_.getBounds(),purple);
+      auto level=editor->audioLevelBounds();
+      float radius=0.48f*std::min(level.getWidth(),level.getHeight());
+      if(radius>0.f)
+        add(id,true,getLocalPoint(editor,level.getCentre()),generator_viewport_.getBounds(),purple,String(),radius);
+    }
   }
   if(sample_section_ && sample_section_->isVisible() && generator_content_.isParentOf(sample_section_.get()))
     add(boundModule(visible_patch_,audioModule(Kind::Sampler)),false,
@@ -196,4 +221,27 @@ void SynthesisInterface::refreshPatchOverlay() {
         {x,patch_panel_.getY()+2*patch_panel_.getHeight()/3},patch_panel_,neutral,"FX 1");
   }
   patch_overlay_->update(visible_patch_,std::move(jacks),patch_panel_);
+}
+
+
+void SynthesisInterface::showCableSettings() {
+  if(!patch_overlay_ || !cable_settings_button_) return;
+  using vita_mod::CableStyle;
+  PopupItems options;
+  PopupItems shape("Cable style");
+  shape.addItem(1,"S cables",patch_overlay_->cableStyle()==CableStyle::S);
+  shape.addItem(2,"Curved cables",patch_overlay_->cableStyle()==CableStyle::Curved);
+  shape.addItem(3,"Straight lines",patch_overlay_->cableStyle()==CableStyle::Straight);
+  options.addItem(shape);
+  PopupItems opacity("Cable opacity");
+  for(int value:{10,20,25,30,40,50,60,70,75,80,90,100})
+    opacity.addItem(1000+value,std::to_string(value)+"%",
+                    std::abs(patch_overlay_->cableOpacity()-value*.01f)<0.001f);
+  options.addItem(opacity);
+  showPopupSelector(this,cable_settings_button_->getBounds().getTopLeft(),options,[this](int selection) {
+    if(selection>=1 && selection<=3)
+      patch_overlay_->setCableStyle(static_cast<CableStyle>(selection-1));
+    else if(selection>=1010 && selection<=1100)
+      patch_overlay_->setCableOpacity((selection-1000)*0.01f);
+  });
 }
