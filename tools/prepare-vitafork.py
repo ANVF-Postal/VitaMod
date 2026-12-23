@@ -3999,6 +3999,465 @@ replace(p, '        ok = ok && macro_ok;', '''        bool drag_ok=vita_mod::rac
         std::cout << "Animated rack ordering and oscillator order state: " << (drag_ok ? "passed" : "failed") << newLine;
         ok = ok && macro_ok && drag_ok;''')
 
+# 1.10.0 rack polish: scroll-first UI, sampler and horizontal filters,
+# output jacks inside the filter lane, menu routing controls, drag occlusion.
+write("src/interface/editor_components/rack_wheel.h",
+      (Path(__file__).parent / "modular" / "rack_wheel.h").read_text())
+p = "src/interface/editor_components/open_gl_multi_quad.h"
+replace(p, "explicit OpenGlScrollBar(bool vertical = true) : ScrollBar(vertical) {", "explicit OpenGlScrollBar(bool vertical = true) : ScrollBar(vertical), vertical_(vertical) {")
+replace(p, "    void setColor(Colour color) { color_ = color; bar_.setColor(color); }", '''    void mouseWheelMove(const MouseEvent&, const MouseWheelDetails& wheel) override {
+      float delta = !vertical_ && wheel.deltaX != 0.f ? wheel.deltaX : wheel.deltaY;
+      if(delta != 0.f)
+        setCurrentRangeStart(getCurrentRangeStart() - delta * std::max(120.0,getCurrentRangeSize()));
+    }
+    void setColor(Colour color) { color_ = color; bar_.setColor(color); }''')
+replace(p, "    OpenGlScrollQuad bar_;", "    OpenGlScrollQuad bar_;\n    bool vertical_;")
+p = "src/interface/editor_components/synth_slider.h"
+replace(p, "    bool scroll_enabled_;", "    Component::SafePointer<Viewport> rack_wheel_viewport_;\n    bool scroll_enabled_;")
+replace(p, "    void setScrollEnabled(bool enabled) {", '''    void setRackWheelViewport(Viewport* viewport) { rack_wheel_viewport_=viewport; }
+    void setScrollEnabled(bool enabled) {''')
+p = "src/interface/editor_components/synth_slider.cpp"
+replace(p, '#include "synth_slider.h"', '#include "synth_slider.h"\n#include "rack_wheel.h"')
+replace(p, "void SynthSlider::mouseWheelMove(const MouseEvent& e, const MouseWheelDetails& wheel) {", '''void SynthSlider::mouseWheelMove(const MouseEvent& e, const MouseWheelDetails& wheel) {
+  if(!e.mods.isAnyMouseButtonDown()) {
+    auto* viewport=rack_wheel_viewport_.getComponent();
+    if(!viewport) viewport=findParentComponentOfClass<Viewport>();
+    if(viewport) { scrollVitaRack(*viewport,wheel); return; }
+  }''')
+p = "src/interface/editor_components/modulation_button.cpp"
+replace(p, '#include "modulation_button.h"', '#include "modulation_button.h"\n#include "rack_wheel.h"')
+replace(p, '''  if (onReorder && !e.mods.isAnyMouseButtonDown()) {
+    if (auto* viewport = findParentComponentOfClass<Viewport>()) {
+      int delta = (int)std::round(wheel.deltaY * getHeight() * 3);
+      if (delta == 0 && wheel.deltaY != 0.0f) delta = wheel.deltaY > 0.0f ? 1 : -1;
+      viewport->setViewPosition(0, viewport->getViewPositionY() - delta);
+      return;
+    }
+  }''', '''  if (!e.mods.isAnyMouseButtonDown())
+    if (auto* viewport = findParentComponentOfClass<Viewport>()) { scrollVitaRack(*viewport,wheel); return; }''')
+# The global modulation manager overlays must respect the lifted card's
+# z-order too, because otherwise they render after the entire synthesis rack.
+p = "src/interface/editor_sections/macro_knob_section.h"
+replace(p, "    void reset() override;", '''    void reset() override;
+    SynthSection* liftedCard() const;''')
+p = "src/interface/editor_sections/macro_knob_section.cpp"
+write(p,read(p)+'''
+SynthSection* MacroKnobSection::liftedCard() const {
+  return macro_drag_.active()?macros_[macro_drag_.slot()].get():nullptr;
+}
+''')
+p = "src/interface/editor_sections/extra_mod_section.h"
+replace(p, "    void resized() override;", "    void resized() override;\n    SynthSection* liftedCard() const;")
+p = "src/interface/editor_sections/extra_mod_section.cpp"
+write(p,read(p)+'''
+SynthSection* ExtraModSection::liftedCard() const {
+  return macro_knobs_?macro_knobs_->liftedCard():nullptr;
+}
+''')
+p = "src/interface/editor_sections/full_interface.h"
+replace(p, "    CriticalSection& rackGraphicsLock()", '''    bool rackOccludes(Component* owner, Rectangle<int> screen) const;
+    SynthesisInterface* synthesisRack() const { return synthesis_interface_.get(); }
+    CriticalSection& rackGraphicsLock()''')
+p = "src/interface/editor_sections/full_interface.cpp"
+write(p,read(p)+'''
+bool FullInterface::rackOccludes(Component* owner,Rectangle<int> screen) const {
+  for(auto* lifted:{extra_mod_section_?extra_mod_section_->liftedCard():nullptr,
+                    synthesis_interface_?synthesis_interface_->liftedCard():nullptr}) {
+    if(!lifted || !lifted->isShowing() || owner==lifted || (owner && lifted->isParentOf(owner))) continue;
+    auto bounds=lifted->getScreenBounds();
+    if(auto* viewport=lifted->findParentComponentOfClass<Viewport>()) bounds=bounds.getIntersection(viewport->getScreenBounds());
+    if(bounds.intersects(screen)) return true;
+  }
+  return false;
+}
+''')
+p = "src/interface/editor_sections/modulation_manager.cpp"
+replace(p, "  bool showingInParents(Component* component) {", '''  bool rackOverlayOccluded(Component* owner,Rectangle<int> screen) {
+    if(owner) if(auto* full=owner->findParentComponentOfClass<FullInterface>())
+      return full->rackOccludes(owner,screen);
+    return false;
+  }
+  bool showingInParents(Component* component) {''')
+# full_interface.h already included?
+if '#include "full_interface.h"' not in read(p):
+    replace(p, '#include "modulation_manager.h"', '#include "modulation_manager.h"\n#include "full_interface.h"')
+replace(p, "  if (component && fullyVisibleInViewport(component)) {", "  if (component && fullyVisibleInViewport(component) && !rackOverlayOccluded(component,component->getScreenBounds())) {")
+replace(p, "    bool show = meter.second->isModulated() && showingInParents(slider) && slider->isActive();", '''    bool show = meter.second->isModulated() && showingInParents(slider) && slider->isActive() &&
+                !rackOverlayOccluded(slider,slider->getScreenBounds());''')
+replace(p, "|| !showingInParents(button) || !active) {", "|| !showingInParents(button) || !active || rackOverlayOccluded(button,button->getScreenBounds())) {")
+replace(p, "    slider->setVisible(showingInParents(modulation_button) && visible);", '''    slider->setRackWheelViewport(modulation_button->findParentComponentOfClass<Viewport>());
+    slider->setVisible(showingInParents(modulation_button) && visible &&
+                       !rackOverlayOccluded(modulation_button,slider->getScreenBounds()));''')
+replace(p, "  expand_button->setVisible(showingInParents(modulation_button) && fullyVisibleInViewport(modulation_button));", '''  expand_button->setVisible(showingInParents(modulation_button) && fullyVisibleInViewport(modulation_button) &&
+                            !rackOverlayOccluded(modulation_button,expand_button->getScreenBounds()));''')
+replace(p, "    amount_controls.push_back(modulation_amount_sliders_[index].get());", '''    modulation_amount_sliders_[index]->setRackWheelViewport(nullptr);
+    amount_controls.push_back(modulation_amount_sliders_[index].get());''')
+# Sampler can be moved anywhere in the same generator list as oscillators.
+p = "src/interface/editor_sections/sample_section.h"
+replace(p, '#include "synth_section.h"', '#include "synth_section.h"\n#include "rack_drag_ui.h"')
+replace(p, "    Point<int> audioJackPoint() const;", '''    RackGrabHandle* grabHandle() { return rack_grab_.get(); }
+    Point<int> audioJackPoint() const;''')
+replace(p, "  private:", '''  private:
+    std::unique_ptr<RackGrabHandle> rack_grab_;
+    int rackGrabWidth() { return std::max(8,(int)(getTitleWidth()*.5f)); }''')
+p = "src/interface/editor_sections/sample_section.cpp"
+replace(p, "  setSkinOverride(Skin::kSample);", '''  setSkinOverride(Skin::kSample);
+  rack_grab_=std::make_unique<RackGrabHandle>(true);
+  addOpenGlComponent(rack_grab_.get());''')
+replace(p, "int section2_x = getWidth() - 2 * section_width + widget_margin;", "int section2_x = getWidth() - rackGrabWidth() - 2 * section_width + widget_margin;")
+replace(p, "int section2_x = getWidth() - 2 * pitch_width + widget_margin;", "int section2_x = getWidth() - rackGrabWidth() - 2 * pitch_width + widget_margin;")
+replace(p, "int buttons_width = getWidth() - buttons_x - widget_margin;", "int buttons_width = getWidth() - rackGrabWidth() - buttons_x - widget_margin;")
+replace(p, "  bounce_->setBounds(button_x2, widget_margin + buttons_height / 2, button_width, button_width);", '''  bounce_->setBounds(button_x2, widget_margin + buttons_height / 2, button_width, button_width);
+  int grab_h=std::max(12,getHeight()/2), grab_w=rackGrabWidth();
+  rack_grab_->setBounds(getWidth()-grab_w,(getHeight()-grab_h)/2,grab_w,grab_h);
+  rack_grab_->toFront(false); rack_grab_->redrawImage(true);''')
+# Voice filter title itself is the drag target, without a new visual handle.
+p = "src/interface/editor_sections/filter_section.h"
+replace(p, '#include "synth_section.h"', '#include "synth_section.h"\n#include "rack_drag_ui.h"')
+replace(p, "    void setCableRoutingMode(bool enabled);", '''    void setCableRoutingMode(bool enabled);
+    RackGrabHandle* grabHandle() { return title_drag_.get(); }''')
+replace(p, "  private:\n    FilterSection", "  private:\n    std::unique_ptr<RackGrabHandle> title_drag_;\n    FilterSection")
+p = "src/interface/editor_sections/filter_section.cpp"
+replace(p, "  specify_input_ = true;", '''  specify_input_ = true;
+  title_drag_=std::make_unique<RackGrabHandle>(false,false);
+  addOpenGlComponent(title_drag_.get());''')
+replace(p, "  filter_label_2_->setColor(body_text);", '''  filter_label_2_->setColor(body_text);
+  if(title_drag_) {
+    auto title=getTitleBounds();
+    title.setLeft(std::max(title.getX(),getPowerButtonBounds().getRight()));
+    title_drag_->setBounds(title);
+    title_drag_->toFront(false);
+  }''')
+# Persist generator order (sampler is slot 9) and filter order independently.
+p = "src/common/synth_base.h"
+replace(p, 'return it == save_info_.end() ? String("12345678") : it->second;', 'return it == save_info_.end() ? String("123456789") : it->second;')
+replace(p, '    void setOscillatorRackOrder(const String& order) { save_info_["vitamod_oscillator_order"] = order; }', '''    void setOscillatorRackOrder(const String& order) { save_info_["vitamod_oscillator_order"] = order; }
+    String getFilterRackOrder() const {
+      auto it=save_info_.find("vitamod_filter_order");
+      return it==save_info_.end()?String("1234"):it->second;
+    }
+    void setFilterRackOrder(const String& order) { save_info_["vitamod_filter_order"]=order; }''')
+p = "src/common/load_save.cpp"
+replace(p, '  data["vitamod_oscillator_order"] = synth->getOscillatorRackOrder().toStdString();', '''  data["vitamod_oscillator_order"] = synth->getOscillatorRackOrder().toStdString();
+  data["vitamod_filter_order"] = synth->getFilterRackOrder().toStdString();''')
+replace(p, 'String("12345678");\n  state["vitamod_macro_order"]', '''String("123456789");
+  state["vitamod_filter_order"] = data.count("vitamod_filter_order") && data["vitamod_filter_order"].is_string()
+      ? String(data["vitamod_filter_order"].get<std::string>()) : String("1234");
+  state["vitamod_macro_order"]''')
+replace(p, '  save_info["vitamod_oscillator_order"] = "12345678";', '''  save_info["vitamod_oscillator_order"] = "123456789";
+  save_info["vitamod_filter_order"] = "1234";''')
+p = "src/interface/editor_sections/synthesis_interface.h"
+replace(p, "    void updateRackVisibility();", '''    void updateRackVisibility();
+    SynthSection* liftedCard() const;
+    bool patchModeActive() const { return patch_mode_; }
+    void enablePatchMode() { activatePatchMode(); }
+    void openCableSettings(Component* anchor,Point<int> position) { showCableSettings(anchor,position); }''')
+replace(p, "    void showCableSettings();", "    void showCableSettings(Component* anchor,Point<int> position);")
+replace(p, "    std::vector<int> oscillator_order_, osc_drag_order_;", '''    std::vector<int> oscillator_order_, osc_drag_order_, filter_order_, filter_drag_order_;
+    RackDragMotion filter_drag_{true};
+    RackDragBackdrop filter_backing_;
+    SynthSection* generatorAt(int index) const {
+      return index==vital::kNumOscillators ? static_cast<SynthSection*>(sample_section_.get()) :
+                                            static_cast<SynthSection*>(oscillators_[index].get());
+    }
+    void beginFilterDrag(int slot,Point<int> screen);
+    void dragFilter(Point<int> screen);
+    void dropFilter(Point<int> screen);
+    void tickFilterDrag();
+    void commitFilterOrder();
+    void cancelFilterDrag();''')
+replace(p, "    std::unique_ptr<OpenGlToggleButton> patch_mode_button_, cable_settings_button_;", "    std::unique_ptr<OpenGlToggleButton> add_filter_;")
+replace(p, "    Rectangle<int> patch_panel_;", "    Rectangle<int> patch_panel_; // end-of-list terminal geometry, in filter content coordinates")
+p = "src/interface/editor_sections/synthesis_interface.cpp"
+replace(p, 'vita_mod::completeRackOrder(vita_mod::decodeMacroOrder(synth->getOscillatorRackOrder().toStdString()),vital::kNumOscillators);', '''vita_mod::decodeRackSlots(synth->getOscillatorRackOrder().toStdString(),vital::kNumOscillators+1);
+  filter_order_=vita_mod::decodeRackSlots(synth->getFilterRackOrder().toStdString(),vital::kNumFilters);''')
+replace(p, 'vita_mod::completeRackOrder(vita_mod::decodeMacroOrder(rack_synth_->getOscillatorRackOrder().toStdString()),vital::kNumOscillators);', '''vita_mod::decodeRackSlots(rack_synth_->getOscillatorRackOrder().toStdString(),vital::kNumOscillators+1);
+  cancelFilterDrag();
+  filter_order_=vita_mod::decodeRackSlots(rack_synth_->getFilterRackOrder().toStdString(),vital::kNumFilters);''')
+replace(p, "vita_mod::encodeMacroOrder(oscillator_order_)", "vita_mod::encodeRackSlots(oscillator_order_)",2)
+# wire filter labels and sampler, plus generic add/filter action.
+replace(p, "  sample_section_->addListener(this);", '''  sample_section_->addListener(this);
+  auto* sample_grab=sample_section_->grabHandle();
+  sample_grab->onStart=[this](Point<int> screen){beginOscillatorDrag(vital::kNumOscillators,screen);};
+  sample_grab->onDrag=[this](Point<int> screen){dragOscillator(screen);};
+  sample_grab->onDrop=[this](Point<int> screen){dropOscillator(screen);};
+  addOpenGlComponent(&filter_backing_);
+  filter_backing_.lower();
+  for(int i=0;i<vital::kNumFilters;++i) {
+    auto* grip=filterAt(i)->grabHandle();
+    grip->onStart=[this,i](Point<int> screen){beginFilterDrag(i,screen);};
+    grip->onDrag=[this](Point<int> screen){dragFilter(screen);};
+    grip->onDrop=[this](Point<int> screen){dropFilter(screen);};
+  }''')
+s=read(p)
+start=s.index("  patch_mode_button_ = std::make_unique")
+end=s.index("  patch_overlay_ = std::make_unique",start)
+write(p,s[:start]+'''  add_filter_=std::make_unique<OpenGlToggleButton>("Add Filter");
+  add_filter_->setText("+ FILTER");
+  add_filter_->setLookAndFeel(TextLookAndFeel::instance());
+  add_filter_->setClickingTogglesState(false);
+  filter_content_.addAndMakeVisible(add_filter_.get());
+  addOpenGlComponent(add_filter_->getGlComponent());
+  add_filter_->onClick=[this] {
+    for(int i=0;i<vital::kNumFilters;++i) if(!filter_presence_[i]->getToggleState()) {
+      filter_order_.erase(std::remove(filter_order_.begin(),filter_order_.end(),i),filter_order_.end());
+      filter_order_.push_back(i);
+      rack_synth_->setFilterRackOrder(String(vita_mod::encodeRackSlots(filter_order_)));
+      filter_presence_[i]->setToggleState(true,sendNotificationSync);
+      filter_viewport_.setViewPosition(filterAt(i)->getX(),0);
+      rackScrolled(); return;
+    }
+  };
+'''+s[end:])
+# complete generators including sampler in layout, but oscillator presence buttons only
+replace(p, '''  for (int i : oscillator_order_) {
+    auto* presence = oscillator_presence_[i].get();''', '''  for (int i : oscillator_order_) {
+    if(i==vital::kNumOscillators) {
+      sample_section_->setBounds(0,y,generator_width,knob);
+      sample_section_->setScrollWheelEnabled(false);
+      y+=knob+padding; continue;
+    }
+    auto* presence = oscillator_presence_[i].get();''')
+replace(p, '''  sample_section_->setBounds(0, y, generator_width, knob);
+  sample_section_->setScrollWheelEnabled(false);
+  y += knob + padding;''', "")
+replace(p, '''  for (int i : oscillator_order_) {
+    auto* presence = oscillator_presence_[i].get();''', '''  for (int i : oscillator_order_) {
+    if(i==vital::kNumOscillators) continue;
+    auto* presence = oscillator_presence_[i].get();''')
+# Generator and filter paint order respects both lifted cards.
+replace(p, "    auto* editor=oscillators_[i].get();", "    auto* editor=generatorAt(i);")
+replace(p, '''  paintChildShadow(g, sample_section_.get());
+  paintChildBackground(g, sample_section_.get());
+''', "")
+replace(p, "auto* editor=oscillators_[oscillator_drag_.slot()].get();", "auto* editor=generatorAt(oscillator_drag_.slot());")
+replace(p, '''  for (int i = 0; i < vital::kNumFilters; ++i) {
+    auto* editor = filterAt(i);
+    if (editor->isVisible() && filter_content_.isParentOf(editor)) {''', '''  for (int i : filter_order_) {
+    auto* editor = filterAt(i);
+    if (i!=filter_drag_.slot() && editor->isVisible() && filter_content_.isParentOf(editor)) {''')
+replace(p, '''  g.restoreState();
+  paintOpenGlChildrenBackgrounds(g);''', '''  if(filter_drag_.active()) {
+    auto* editor=filterAt(filter_drag_.slot());
+    paintChildShadow(g,editor); paintChildBackground(g,editor);
+  }
+  g.restoreState();
+  paintOpenGlChildrenBackgrounds(g);''')
+# remove fixed panel, expand viewport and lay out filter add/end ports.
+s=read(p)
+start=s.index("  int patch_width =")
+end=s.index("  if (patch_overlay_) patch_overlay_->setBounds",start)
+write(p,s[:start]+'''  int filter_rack_width=std::max(1,getWidth());
+  filter_viewport_.setBounds(0,filter_y,filter_rack_width,filter_height);
+'''+s[end:])
+s=read(p)
+start=s.index("  int x = 0;\n  int filter_width")
+end=s.index("  filter_content_.setSize",start)
+write(p,s[:start]+'''  int x=0;
+  int filter_width=std::max((filter_rack_width-padding)/2,knob*5);
+  int filter_card_height=std::max(1,filter_height-heading-padding);
+  int count=0;
+  for(int i:filter_order_) {
+    auto* presence=filter_presence_[i].get();
+    bool present=presence->getToggleState();
+    presence->setText("- FILTER "+String(i+1));
+    presence->setVisible(present);
+    presence->getGlComponent()->setVisible(present);
+    auto* editor=filterAt(i);
+    if(editor->getParentComponent()!=&filter_content_) continue;
+    editor->setVisible(present);
+    editor->setBounds(x,0,filter_width,filter_card_height);
+    editor->setScrollWheelEnabled(false);
+    if(present) {
+      presence->setBounds(x,filter_card_height+padding,filter_width,heading);
+      x+=filter_width+padding; ++count;
+    }
+  }
+  int add_width=std::max(heading*3,filter_width/4);
+  add_filter_->setVisible(count<vital::kNumFilters);
+  add_filter_->getGlComponent()->setVisible(count<vital::kNumFilters);
+  if(count<vital::kNumFilters) {
+    add_filter_->setBounds(x,std::max(0,(filter_card_height-heading)/2),add_width,heading);
+    x+=add_width+padding;
+  }
+  patch_panel_={};
+  if(patch_mode_) {
+    int terminal_width=std::max(68,heading*4);
+    patch_panel_=Rectangle<int>(x,0,terminal_width,filter_card_height);
+    x+=terminal_width+padding;
+  }
+  int total_filter=std::max(filter_rack_width,x-padding);
+'''+s[end:])
+replace(p, "  if(oscillator_drag_.active()) { commitOscillatorOrder(); cancelOscillatorDrag(); }", '''  if(oscillator_drag_.active()) { commitOscillatorOrder(); cancelOscillatorDrag(); }
+  if(filter_drag_.active()) { commitFilterOrder(); cancelFilterDrag(); }''')
+replace(p, "  if(!isShowing() && oscillator_drag_.active()) { commitOscillatorOrder(); cancelOscillatorDrag(); resized(); }", '''  if(!isShowing() && oscillator_drag_.active()) { commitOscillatorOrder(); cancelOscillatorDrag(); resized(); }
+  if(!isShowing() && filter_drag_.active()) { commitFilterOrder(); cancelFilterDrag(); resized(); }''')
+replace(p, "  if (!patch_overlay_ || !patch_mode_button_) return;", "  if (!patch_overlay_) return;")
+replace(p, '''  patch_mode_button_->setText(active ? "PATCH ON" : "PATCH");
+  patch_mode_button_->setEnabled(!active);
+''', "")
+replace(p, "  if(oscillator_drag_.active()) startTimerHz(60);", "  if(oscillator_drag_.active() || filter_drag_.active()) startTimerHz(60);")
+replace(p, "  if(oscillator_drag_.active()) { tickOscillatorDrag(); return; }", '''  if(oscillator_drag_.active()) { tickOscillatorDrag(); return; }
+  if(filter_drag_.active()) { tickFilterDrag(); return; }''')
+replace(p, "  if(oscillator_drag_.active() || !oscillators_[slot]->isShowing()) return;", "  if(oscillator_drag_.active() || filter_drag_.active() || !generatorAt(slot)->isShowing()) return;")
+replace(p, "if(oscillators_[i]->isVisible() && generator_content_.isParentOf(oscillators_[i].get()))", "if(generatorAt(i)->isVisible() && generator_content_.isParentOf(generatorAt(i)))")
+replace(p, "oscillator_drag_.begin(slot,screen,generator_content_,oscillators_[slot].get(),oscillator_backing_);", "oscillator_drag_.begin(slot,screen,generator_content_,generatorAt(slot),oscillator_backing_);")
+replace(p, "oscillator_drag_.tick(osc_drag_order_,vital::kNumOscillators,", "oscillator_drag_.tick(osc_drag_order_,vital::kNumOscillators+1,")
+replace(p, "[this](int i){return oscillators_[i].get();}", "[this](int i){return generatorAt(i);}",3)
+# Menu controls use the original dual options, now anchored at preset menu.
+replace(p, "void SynthesisInterface::showCableSettings() {\n  if(!patch_overlay_ || !cable_settings_button_) return;", '''void SynthesisInterface::showCableSettings(Component* anchor,Point<int> position) {
+  if(!patch_overlay_) return;''')
+replace(p, "showDualPopupSelector(this,cable_settings_button_->getBounds().getTopLeft(),getDualPopupWidth(),options,", "showDualPopupSelector(anchor,position,getDualPopupWidth(),options,")
+# replace overlay endpoint positioning block, including occlusion and edge hood geometry
+body(p, "void SynthesisInterface::refreshPatchOverlay()", '''
+  if(!patch_overlay_ || !patch_mode_ || laying_out_ || getWidth()<=0 || getHeight()<=0) return;
+  using namespace vita_mod;
+  std::vector<AudioPatchOverlay::Jack> jacks;
+  auto* lifted=liftedCard();
+  Rectangle<int> lifted_bounds;
+  ModuleId lifted_id=0;
+  if(lifted) {
+    auto clip=oscillator_drag_.active()?generator_viewport_.getBounds():filter_viewport_.getBounds();
+    lifted_bounds=getLocalArea(lifted,lifted->getLocalBounds()).getIntersection(clip);
+    int slot=oscillator_drag_.active()?oscillator_drag_.slot():filter_drag_.slot();
+    lifted_id=boundModule(visible_patch_,oscillator_drag_.active()?
+      (slot==vital::kNumOscillators?audioModule(Kind::Sampler):audioModule(Kind::Oscillator,slot)):audioModule(Kind::Filter,slot));
+  }
+  auto add=[&](ModuleId id,bool input,Point<int> p,Rectangle<int> clip,Colour color,
+               String label=String(),float radius=0.f,std::string parameter="",Rectangle<int> text={},
+               Rectangle<int> owner={},int facing=0) {
+    if(!id || clip.getWidth()<=0 || clip.getHeight()<=0) return;
+    Endpoint e=parameter.empty()?audioEndpoint(visible_patch_,id,input?PortKind::AudioIn:PortKind::AudioOut):parameterEndpoint(visible_patch_,id,parameter);
+    if(!e.module) return;
+    bool visible=clip.reduced(3).contains(p);
+    Point<float> pos(float(jlimit(clip.getX()+3,std::max(clip.getX()+3,clip.getRight()-4),p.x)),
+                     float(jlimit(clip.getY()+3,std::max(clip.getY()+3,clip.getBottom()-4),p.y)));
+    int margin=radius>0?int(radius)+2:10;
+    Rectangle<int> bounds=text.isEmpty()?Rectangle<int>(p.x-margin,p.y-margin,2*margin,2*margin):text;
+    bool occluded=id!=lifted_id && lifted_bounds.intersects(bounds);
+    jacks.push_back({e,pos,input,visible,color,label,radius,clip,text,owner,facing,occluded});
+  };
+  auto purple=Colour(0xffaf8af4),gold=Colour(0xffffb13c),neutral=Colour(0xffb6c0c3);
+  for(int i=0;i<vital::kNumOscillators;++i) {
+    auto* editor=oscillators_[i].get();
+    if(!editor || !editor->isVisible() || !generator_content_.isParentOf(editor)) continue;
+    auto id=boundModule(visible_patch_,audioModule(Kind::Oscillator,i));
+    auto clip=generator_viewport_.getBounds();
+    auto owner=getLocalArea(editor,editor->getLocalBounds());
+    auto point=getLocalPoint(editor,editor->audioJackPoint());
+    point.y=owner.getBottom()-10;
+    add(id,false,point,clip,purple,String(),0.f,"",{},owner,0);
+    auto level=editor->audioLevelBounds();
+    float radius=0.5f*std::min(level.getWidth(),level.getHeight());
+    if(radius>0.f) add(id,true,getLocalPoint(editor,level.getCentre()),clip,purple,String(),radius,"level");
+    for(const auto& item:{std::make_pair(std::string("pitch"),editor->audioPitchBounds()),
+                          std::make_pair(std::string("phase"),editor->audioPhaseBounds())}) {
+      auto bounds=getLocalArea(editor,item.second).reduced(2);
+      float half=0.5f*std::min(bounds.getWidth(),bounds.getHeight());
+      if(half>0.f) add(id,true,bounds.getCentre(),clip,purple,String(),half,item.first,bounds);
+    }
+  }
+  if(sample_section_ && sample_section_->isVisible() && generator_content_.isParentOf(sample_section_.get())) {
+    auto* editor=sample_section_.get(); auto owner=getLocalArea(editor,editor->getLocalBounds());
+    auto point=getLocalPoint(editor,editor->audioJackPoint()); point.y=owner.getBottom()-10;
+    add(boundModule(visible_patch_,audioModule(Kind::Sampler)),false,point,generator_viewport_.getBounds(),purple,String(),0.f,"",{},owner,0);
+  }
+  for(int i=0;i<vital::kNumFilters;++i) {
+    auto* editor=filterAt(i);
+    if(!editor || !editor->isVisible() || !filter_content_.isParentOf(editor)) continue;
+    auto id=boundModule(visible_patch_,audioModule(Kind::Filter,i));
+    auto owner=getLocalArea(editor,editor->getLocalBounds());
+    for(bool input:{true,false})
+      add(id,input,getLocalPoint(editor,editor->audioJackPoint(input)),filter_viewport_.getBounds(),gold,String(),0.f,"",{},owner,input?1:2);
+  }
+  auto terminals=getLocalArea(&filter_content_,patch_panel_);
+  if(!patch_panel_.isEmpty()) {
+    int x=terminals.getX()+14;
+    add(boundModule(visible_patch_,audioModule(Kind::Master)),true,{x,terminals.getY()+terminals.getHeight()/3},filter_viewport_.getBounds(),neutral,"OUT",0.f,"",{},terminals,3);
+    add(boundModule(visible_patch_,audioModule(Kind::FxLane)),true,{x,terminals.getY()+2*terminals.getHeight()/3},filter_viewport_.getBounds(),neutral,"FX 1",0.f,"",{},terminals,3);
+  }
+  patch_overlay_->update(visible_patch_,std::move(jacks),terminals,lifted_bounds,lifted_id);
+''')
+# Filter dragging copies the generator motion logic, with horizontal axis.
+write(p,read(p)+'''
+SynthSection* SynthesisInterface::liftedCard() const {
+  if(oscillator_drag_.active()) return generatorAt(oscillator_drag_.slot());
+  if(filter_drag_.active()) return const_cast<SynthesisInterface*>(this)->filterAt(filter_drag_.slot());
+  return nullptr;
+}
+
+void SynthesisInterface::beginFilterDrag(int slot,Point<int> screen) {
+  if(oscillator_drag_.active() || filter_drag_.active() || !filterAt(slot)->isShowing()) return;
+  auto* parent=findParentComponentOfClass<FullInterface>(); if(!parent) return;
+  ScopedLock lock(parent->rackGraphicsLock());
+  filter_drag_order_.clear();
+  for(int i:filter_order_) if(filterAt(i)->isVisible() && filter_content_.isParentOf(filterAt(i))) filter_drag_order_.push_back(i);
+  if(filter_drag_order_.size()<2) return;
+  hidePatchDepth();
+  filter_drag_.begin(slot,screen,filter_content_,filterAt(slot),filter_backing_);
+  startTimerHz(60);
+}
+void SynthesisInterface::tickFilterDrag() {
+  auto* parent=findParentComponentOfClass<FullInterface>(); if(!parent) return;
+  ScopedLock lock(parent->rackGraphicsLock());
+  laying_out_=true;
+  bool changed=filter_drag_.tick(filter_drag_order_,vital::kNumFilters,std::max(1,(int)getPadding()),
+      filter_content_,filter_viewport_,[this](int i){return filterAt(i);},filter_backing_);
+  for(int i:filter_drag_order_) filter_presence_[i]->setTopLeftPosition(filterAt(i)->getX(),filter_presence_[i]->getY());
+  laying_out_=false;
+  if(changed) rackScrolled();
+  if(!filter_drag_.active()) { if(patch_mode_) startTimerHz(30); else stopTimer(); updateRackVisibility(); }
+}
+void SynthesisInterface::dragFilter(Point<int> screen) { if(filter_drag_.held()) filter_drag_.pointer(screen); }
+void SynthesisInterface::dropFilter(Point<int> screen) {
+  if(!filter_drag_.held()) return;
+  filter_drag_.pointer(screen); tickFilterDrag(); filter_drag_.release(); commitFilterOrder(); tickFilterDrag();
+}
+void SynthesisInterface::commitFilterOrder() {
+  if(filter_drag_order_.empty()) return;
+  auto next=filter_order_; int index=0;
+  for(int& i:next) if(std::find(filter_drag_order_.begin(),filter_drag_order_.end(),i)!=filter_drag_order_.end())
+    i=filter_drag_order_[index++];
+  if(next==filter_order_) return;
+  filter_order_=std::move(next);
+  rack_synth_->setFilterRackOrder(String(vita_mod::encodeRackSlots(filter_order_)));
+  if(auto* gui=findParentComponentOfClass<SynthGuiInterface>()) gui->notifyChange();
+}
+void SynthesisInterface::cancelFilterDrag() {
+  filter_drag_.cancel([this](int i){return filterAt(i);},filter_backing_);
+  filter_drag_order_.clear();
+  if(patch_mode_) startTimerHz(30); else stopTimer();
+}
+''')
+replace(p, "  oscillator_drag_.cancel([this](int i){return generatorAt(i);},oscillator_backing_);\n  generator_viewport_", """  oscillator_drag_.cancel([this](int i){return generatorAt(i);},oscillator_backing_);
+  filter_drag_.cancel([this](int i){return filterAt(i);},filter_backing_);
+  generator_viewport_""")
+# top preset menu: route controls into existing selector, using unique local IDs.
+p = "src/interface/editor_components/synth_preset_selector.cpp"
+replace(p, '#include "synth_preset_selector.h"', '#include "synth_preset_selector.h"\n#include "full_interface.h"\n#include "synthesis_interface.h"')
+replace(p, "  // No account menu in VitaMod.", '''  // No account menu in VitaMod.
+  auto* full=findParentComponentOfClass<FullInterface>();
+  auto* rack=full?full->synthesisRack():nullptr;
+  if(rack) {
+    options.addItem(20001,rack->patchModeActive()?"Patch mode (enabled)":"Enable patch mode");
+    options.addItem(20002,"Cable settings...");
+  }''')
+replace(p, '''  showPopupSelector(this, Point<int>(anchor->getX(), anchor->getBottom()), options,
+                    [=](int selection) { menuCallback(selection, this); });''', '''  auto position=Point<int>(anchor->getX(),anchor->getBottom());
+  showPopupSelector(this,position,options,[=](int selection) {
+    if(selection==20001 && rack) rack->enablePatchMode();
+    else if(selection==20002 && rack) rack->openCableSettings(this,position);
+    else menuCallback(selection,this);
+  });''')
+# Native coverage for ninth generator position and filter state; no audio
+# graph or stable parameter identities are modified by presentation changes.
+p = "src/standalone/main.cpp"
+replace(p, 'synth.setOscillatorRackOrder("38124567");', 'synth.setOscillatorRackOrder("938124567");\n        synth.setFilterRackOrder("3142");')
+replace(p, 'synth.getOscillatorRackOrder()=="12345678"', 'synth.getOscillatorRackOrder()=="123456789"', 2)
+replace(p, 'synth.getOscillatorRackOrder()=="38124567";', 'synth.getOscillatorRackOrder()=="938124567" && synth.getFilterRackOrder()=="3142";')
+replace(p, 'ordered_state.erase("vitamod_oscillator_order");', 'ordered_state.erase("vitamod_oscillator_order");\n        ordered_state.erase("vitamod_filter_order");')
+replace(p, 'synth.loadFromJson(ordered_state) && synth.getOscillatorRackOrder()=="123456789";', 'synth.loadFromJson(ordered_state) && synth.getOscillatorRackOrder()=="123456789" && synth.getFilterRackOrder()=="1234";')
+
 # Distinct preset feature version: older three-oscillator builds must reject
 # newer four-wavetable states rather than indexing beyond their old arrays.
 for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/JuceHeader.h",
@@ -4007,7 +4466,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.9.0").replace("0x10006", "0x10900").replace("1,0,6,0", "1,9,0,0"))
+    write(p, s.replace("1.0.6", "1.10.0").replace("0x10006", "0x10a00").replace("1,0,6,0", "1,10,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

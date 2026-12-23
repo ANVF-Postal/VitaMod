@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
+#include <string>
 
 namespace vita_mod {
 inline std::vector<int> completeRackOrder(std::vector<int> order, int capacity) {
@@ -12,6 +13,16 @@ inline std::vector<int> completeRackOrder(std::vector<int> order, int capacity) 
       result.push_back(slot);
   for (int i=0;i<capacity;++i)
     if (std::find(result.begin(),result.end(),i)==result.end()) result.push_back(i);
+  return result;
+}
+inline std::vector<int> decodeRackSlots(const std::string& text,int capacity) {
+  std::vector<int> order;
+  for(char c:text) if(c>='1' && c<='9') order.push_back(c-'1');
+  return completeRackOrder(order,capacity);
+}
+inline std::string encodeRackSlots(const std::vector<int>& order) {
+  std::string result;
+  for(int slot:order) if(slot>=0 && slot<9) result+=char('1'+slot);
   return result;
 }
 inline std::vector<int> rackTargets(const std::vector<int>& order, const std::vector<int>& heights, int gap) {

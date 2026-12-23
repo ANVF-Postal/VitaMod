@@ -5,7 +5,7 @@
 
 class RackGrabHandle : public OpenGlImageComponent {
  public:
-  explicit RackGrabHandle(bool right) : OpenGlImageComponent("Reorder module"), right_(right) {
+  explicit RackGrabHandle(bool right, bool draw=true) : OpenGlImageComponent("Reorder module"), right_(right),draw_(draw) {
     setInterceptsMouseClicks(true,false);
     setMouseCursor(MouseCursor::DraggingHandCursor);
     setAlwaysOnTop(true);
@@ -13,6 +13,7 @@ class RackGrabHandle : public OpenGlImageComponent {
   std::function<void(Point<int>)> onStart,onDrag,onDrop;
   std::function<void(const MouseEvent&)> onContext;
   void paint(Graphics& g) override {
+    if(!draw_) return;
     float w=float(getWidth()),h=float(getHeight());
     Path shape;
     if(right_) {
@@ -46,7 +47,7 @@ class RackGrabHandle : public OpenGlImageComponent {
     armed_=started_=false;
   }
  private:
-  bool right_,armed_=false,started_=false;
+  bool right_,draw_,armed_=false,started_=false;
   Point<int> origin_;
 };
 
@@ -78,6 +79,7 @@ class RackDragBackdrop : public OpenGlImageComponent {
 // from animated coordinates, so smooth motion cannot destabilize ordering.
 class RackDragMotion {
  public:
+  explicit RackDragMotion(bool horizontal=false) : horizontal_(horizontal) {}
   using CardLookup=std::function<SynthSection*(int)>;
   bool active() const { return slot_>=0; }
   int slot() const { return slot_; }
@@ -85,7 +87,7 @@ class RackDragMotion {
   void begin(int slot,Point<int> screen,Component& content,SynthSection* card,RackDragBackdrop& backing) {
     if(active() || !card || !card->isVisible()) return;
     slot_=slot; held_=true; pointer_=screen;
-    offset_=content.getLocalPoint(nullptr,screen).y-card->getY();
+    offset_=axis(content.getLocalPoint(nullptr,screen))-cardPosition(card);
     card->setAlwaysOnTop(true); card->toFront(false); backing.lift(card);
   }
   void pointer(Point<int> screen) { pointer_=screen; }
@@ -100,33 +102,38 @@ class RackDragMotion {
     if(std::find(order.begin(),order.end(),slot_)==order.end()) { cancel(card,backing); return true; }
     std::vector<int> heights(capacity,0);
     int total=0;
-    for(int i:order) { heights[i]=card(i)->getHeight(); total+=heights[i]+gap; }
-    int top=card(slot_)->getY();
+    for(int i:order) { heights[i]=horizontal_?card(i)->getWidth():card(i)->getHeight(); total+=heights[i]+gap; }
+    int top=cardPosition(card(slot_));
     bool changed=false;
     if(held_) {
       auto p=viewport.getLocalPoint(nullptr,pointer_);
-      int edge=std::max(10,viewport.getHeight()/12);
-      int old=viewport.getViewPositionY();
+      int extent=horizontal_?viewport.getWidth():viewport.getHeight();
+      int edge=std::max(10,extent/12);
+      int old=horizontal_?viewport.getViewPositionX():viewport.getViewPositionY();
+      int coord=axis(p);
       int delta=0;
-      if(p.y<edge) delta=-std::max(1,std::min(edge/2,(edge-p.y)/3));
-      else if(p.y>viewport.getHeight()-edge) delta=std::max(1,std::min(edge/2,(p.y-viewport.getHeight()+edge)/3));
-      if(delta) viewport.setViewPosition(0,old+delta);
-      changed=old!=viewport.getViewPositionY();
-      top=std::max(0,std::min(total-gap-heights[slot_],content.getLocalPoint(nullptr,pointer_).y-offset_));
+      if(coord<edge) delta=-std::max(1,std::min(edge/2,(edge-coord)/3));
+      else if(coord>extent-edge) delta=std::max(1,std::min(edge/2,(coord-extent+edge)/3));
+      if(delta) { if(horizontal_) viewport.setViewPosition(old+delta,0); else viewport.setViewPosition(0,old+delta); }
+      changed=old!=(horizontal_?viewport.getViewPositionX():viewport.getViewPositionY());
+      top=std::max(0,std::min(total-gap-heights[slot_],axis(content.getLocalPoint(nullptr,pointer_))-offset_));
       changed=vita_mod::reorderRackAt(order,heights,gap,slot_,top)||changed;
     }
     auto targets=vita_mod::rackTargets(order,heights,gap);
     bool settled=!held_;
     for(int i:order) {
       auto* section=card(i);
-      int y=held_ && i==slot_ ? top : vita_mod::slideRackY(section->getY(),targets[i]);
-      if(y!=section->getY()) { section->setTopLeftPosition(section->getX(),y); changed=true; }
+      int y=held_ && i==slot_ ? top : vita_mod::slideRackY(cardPosition(section),targets[i]);
+      if(y!=cardPosition(section)) { if(horizontal_) section->setTopLeftPosition(y,section->getY()); else section->setTopLeftPosition(section->getX(),y); changed=true; }
       if(y!=targets[i]) settled=false;
     }
     if(settled) { cancel(card,backing); changed=true; }
     return changed;
   }
  private:
+  int axis(Point<int> p) const { return horizontal_?p.x:p.y; }
+  int cardPosition(SynthSection* card) const { return horizontal_?card->getX():card->getY(); }
+  bool horizontal_;
   int slot_=-1,offset_=0;
   bool held_=false;
   Point<int> pointer_;

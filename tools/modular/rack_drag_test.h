@@ -16,6 +16,9 @@ inline bool rackDragTest() {
   if(!reorderRackAt(equal,{100,100,100},4,0,0) || equal!=std::vector<int>({0,1,2})) return false;
   std::vector<int> unequal{0,1};
   if(!reorderRackAt(unequal,{250,60},4,0,64) || unequal!=std::vector<int>({1,0})) return false;
+  if(decodeRackSlots("38124567",9)!=std::vector<int>({2,7,0,1,3,4,5,6,8})) return false;
+  if(encodeRackSlots(decodeRackSlots("938124567",9))!="938124567") return false;
+  if(decodeRackSlots("3142",4)!=std::vector<int>({2,0,3,1})) return false;
   int y=0;
   for(int i=0;i<50;++i) y=slideRackY(y,500);
   if(y!=500) return false;

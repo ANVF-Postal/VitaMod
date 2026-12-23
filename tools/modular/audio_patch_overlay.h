@@ -17,6 +17,9 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     float parameter_radius=0.f; // knob target, not a physical jack
     Rectangle<int> clip;
     Rectangle<int> parameter_text;
+    Rectangle<int> owner;
+    int facing=0; // 0 bottom, 1 left, 2 right, 3 free
+    bool occluded=false;
   };
   struct DepthTarget {
     vita_mod::Cable cable;
@@ -26,7 +29,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
   bool isDraggingCable() const { return dragging_; }
   bool depthTargetFor(const vita_mod::Endpoint& endpoint,DepthTarget& target) const {
     const auto* jack=find(endpoint);
-    if(!jack || !jack->visible || jack->parameter_radius<=0.f) return false;
+    if(!jack || !jack->visible || jack->occluded || jack->parameter_radius<=0.f) return false;
     for(const auto& c:graph_.cables) if(c.to==endpoint) {
       float r=jack->parameter_radius;
       int size=jlimit(12,27,int(std::round(r*0.88f)));
@@ -41,7 +44,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     return false;
   }
   bool depthTargetAt(Point<float> pos,DepthTarget& target) const {
-    for(const auto& jack:jacks_) if(jack.visible && jack.parameter_radius>0.f &&
+    for(const auto& jack:jacks_) if(jack.visible && !jack.occluded && jack.parameter_radius>0.f &&
        (jack.parameter_text.isEmpty()?jack.position.getDistanceFrom(pos)<=jack.parameter_radius+3.f:jack.parameter_text.expanded(3).contains(pos.roundToInt())) &&
        depthTargetFor(jack.endpoint,target)) return true;
     return false;
@@ -57,8 +60,9 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     paintEntireComponent(false);
     loadViewSettings();
   }
-  void update(vita_mod::GraphState graph, std::vector<Jack> jacks, Rectangle<int> destination_panel) {
+  void update(vita_mod::GraphState graph, std::vector<Jack> jacks, Rectangle<int> destination_panel, Rectangle<int> lifted={}, vita_mod::ModuleId lifted_id=0) {
     graph_=std::move(graph); jacks_=std::move(jacks); destination_panel_=destination_panel;
+    lifted_=lifted; lifted_id_=lifted_id;
     if(dragging_ && !find(source_)) cancelDrag();
     redrawImage(true);
   }
@@ -82,10 +86,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     return false;
   }
   void paintToImage(Graphics& g) override {
-    if(!destination_panel_.isEmpty()) {
-      g.setColour(Colour(0xff30363a));
-      g.fillRoundedRectangle(destination_panel_.toFloat(),5.f);
-    }
+
     for(const auto& c:graph_.cables) {
       auto* a=find(c.from); auto* b=find(c.to);
       if(!a || !b || (!a->visible && !b->visible)) continue;
@@ -94,10 +95,13 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       float alpha=highlight?std::min(1.f,opacity_*1.25f):opacity_;
       if(dragging_ && !(source_==c.from)) alpha*=0.35f;
       if(!a->visible || !b->visible) alpha*=0.5f;
+      g.saveState();
+      if(c.from.module!=lifted_id_ && c.to.module!=lifted_id_) g.excludeClipRegion(lifted_);
       g.setColour(Colours::black.withAlpha(alpha*0.55f));
       g.strokePath(path,PathStrokeType(4.5f,PathStrokeType::curved,PathStrokeType::rounded));
       g.setColour(a->color.withAlpha(alpha));
       g.strokePath(path,PathStrokeType(highlight?3.6f:2.6f,PathStrokeType::curved,PathStrokeType::rounded));
+      g.restoreState();
     }
     if(dragging_) if(auto* a=find(source_)) {
       auto* target=jackAt(pointer_);
@@ -105,7 +109,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       g.setColour(a->color.withAlpha(0.95f));
       g.strokePath(curve(a->position,end),PathStrokeType(3.f,PathStrokeType::curved,PathStrokeType::rounded));
     }
-    for(const auto& j:jacks_) if(j.visible) {
+    for(const auto& j:jacks_) if(j.visible && !j.occluded) {
       bool valid=dragging_ && isAllowed(j.endpoint);
       bool selected=dragging_ && source_==j.endpoint;
       bool connected=false;
@@ -123,9 +127,27 @@ class AudioPatchOverlay : public OpenGlImageComponent {
         continue;
       }
       float r=valid||selected?7.f:5.5f;
+      // Recessed socket with a rounded hood flush to the module edge.
+      // Filter sockets face sideways; oscillator/sampler sockets face down.
+      g.saveState();
+      g.reduceClipRegion(j.clip);
+      if(j.endpoint.module!=lifted_id_) g.excludeClipRegion(lifted_);
+      float hood=r+4.f, x=j.position.x, y=j.position.y;
+      g.setColour(Colour(0xff292e32));
+      if(j.facing==0 && !j.owner.isEmpty()) {
+        g.fillRoundedRectangle(x-hood,y-hood,2*hood,2*hood,hood);
+        g.fillRect(x-hood,y,2*hood,std::max(0.f,float(j.owner.getBottom())-y));
+      } else if(j.facing==1 && !j.owner.isEmpty()) {
+        g.fillRoundedRectangle(x-hood,y-hood,2*hood,2*hood,hood);
+        g.fillRect(float(j.owner.getX()),y-hood,std::max(0.f,x-j.owner.getX()),2*hood);
+      } else if(j.facing==2 && !j.owner.isEmpty()) {
+        g.fillRoundedRectangle(x-hood,y-hood,2*hood,2*hood,hood);
+        g.fillRect(x,y-hood,std::max(0.f,float(j.owner.getRight())-x),2*hood);
+      } else g.fillEllipse(x-hood,y-hood,2*hood,2*hood);
+
       auto circle=Rectangle<float>(j.position.x-r,j.position.y-r,r*2,r*2);
-      g.setColour(Colour(0xff202528)); g.fillEllipse(circle.expanded(2.f));
-      Colour outline=connected||valid||selected?j.color:Colour(0xff7e8588);
+      g.setColour(Colour(0xff202528)); g.fillEllipse(circle.expanded(1.f));
+      Colour outline=connected||valid||selected?j.color:Colour(0xff626c71);
       float alpha=dragging_&&!valid&&!selected?0.30f:1.f;
       g.setColour(outline.withAlpha(alpha)); g.drawEllipse(circle,valid?2.3f:1.6f);
       if(connected||valid||selected) g.fillEllipse(circle.reduced(2.8f));
@@ -136,6 +158,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
                    jmax(24,destination_panel_.getRight()-int(j.position.x)-11),16),
                    Justification::centredLeft,false);
       }
+      g.restoreState();
     }
   }
   void mouseMove(const MouseEvent& e) override { updateHover(e.position); }
@@ -187,7 +210,8 @@ class AudioPatchOverlay : public OpenGlImageComponent {
   std::vector<vita_mod::Endpoint> allowed_;
   vita_mod::Endpoint source_,hovered_;
   Point<float> pointer_;
-  Rectangle<int> destination_panel_;
+  Rectangle<int> destination_panel_,lifted_;
+  vita_mod::ModuleId lifted_id_=0;
   bool dragging_=false;
   float opacity_=0.75f;
   vita_mod::CableStyle style_=vita_mod::CableStyle::Curved;
@@ -215,7 +239,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     return nullptr;
   }
   const Jack* jackAt(Point<float> point) const {
-    for(const auto& j:jacks_) if(j.visible && (j.parameter_text.isEmpty()?j.position.getDistanceFrom(point)<=std::max(10.f,j.parameter_radius):j.parameter_text.contains(point.roundToInt()))) return &j;
+    for(const auto& j:jacks_) if(j.visible && !j.occluded && (j.parameter_text.isEmpty()?j.position.getDistanceFrom(point)<=std::max(10.f,j.parameter_radius):j.parameter_text.contains(point.roundToInt()))) return &j;
     return nullptr;
   }
   bool isAllowed(const vita_mod::Endpoint& e) const {
