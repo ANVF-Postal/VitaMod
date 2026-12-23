@@ -3688,6 +3688,317 @@ replace(p, '        std::cout << (ok ? "VitaMod rack self-test passed"', '''    
         ok = ok && macro_ok;
         std::cout << (ok ? "VitaMod rack self-test passed"''')
 
+# 1.9.0: shared animated vertical reordering for macro and oscillator cards.
+for file in ["rack_drag_order.h", "rack_drag_test.h"]:
+    write("src/common/" + file, (Path(__file__).parent / "modular" / file).read_text())
+write("src/interface/editor_sections/rack_drag_ui.h",
+      (Path(__file__).parent / "modular" / "rack_drag_ui.h").read_text())
+# Put the macro scrollbar in the existing outer gutter, not the card width.
+p = "src/interface/editor_sections/full_interface.cpp"
+replace(p, "  int x1 = extra_mod_section_->getRight() + padding;", '''  int x1 = extra_mod_section_->getX() + (int)findValue(Skin::kModulationButtonWidth) + padding;''')
+replace(p, "extra_mod_width, extra_mod_height);", "extra_mod_width + voice_padding, extra_mod_height);")
+replace(p, "  int keyboard_x = extra_mod_section_->getRight() + voice_padding;", "  int keyboard_x = left + extra_mod_width + 2 * voice_padding;")
+p = "src/interface/editor_sections/full_interface.h"
+replace(p, "    void modulationRackScrolled();", '''    void modulationRackScrolled();
+    CriticalSection& rackGraphicsLock() { return open_gl_critical_section_; }''')
+p = "src/interface/editor_sections/extra_mod_section.cpp"
+replace(p, "  other_modulations_->setBounds(0, macro_height + padding, getWidth(), mod_height);",
+        '''  int card_width = std::max(1, getWidth() - (int)findValue(Skin::kLargePadding));
+  other_modulations_->setBounds(0, macro_height + padding, card_width, mod_height);''')
+p = "src/interface/editor_sections/macro_knob_section.h"
+replace(p, '#include "synth_constants.h"', '#include "synth_constants.h"\n#include "rack_drag_ui.h"')
+replace(p, "    void moveMacro(int slot, Point<int> screen);", '''    void beginMacroDrag(int slot, Point<int> screen);
+    void tickMacroDrag();
+    void moveMacro(int slot, Point<int> screen);
+    RackDragMotion macro_drag_;
+    RackDragBackdrop macro_backing_;''')
+p = "src/interface/editor_sections/macro_knob_section.cpp"
+s = read(p)
+start=s.index("class MacroGrabHandle :")
+end=s.index("class SingleMacroSection :",start)
+write(p,s[:start]+s[end:])
+replace(p, "MacroGrabHandle", "RackGrabHandle", 2)
+replace(p, "std::make_unique<RackGrabHandle>()", "std::make_unique<RackGrabHandle>(false)")
+# third occurrence is the owned handle
+replace(p, "std::unique_ptr<MacroGrabHandle>", "std::unique_ptr<RackGrabHandle>")
+replace(p, "  scroll_->addListener(this);\n  for (int i", '''  scroll_->addListener(this);
+  addOpenGlComponent(&macro_backing_);
+  macro_backing_.lower();
+  for (int i''')
+replace(p, "    grab->onDrag = [this](Point<int> screen) { dragMacro(screen); };", '''    grab->onStart = [this,i](Point<int> screen) { beginMacroDrag(i,screen); };
+    grab->onDrag = [this](Point<int> screen) { dragMacro(screen); };''')
+replace(p, "  if (!synth_ || editing_) return;", "  if (!synth_ || editing_ || macro_drag_.active()) return;")
+body(p, "void MacroKnobSection::timerCallback()", '''
+  if(macro_drag_.active()) {
+    if(!isShowing()) {
+      macro_drag_.cancel([this](int i){return macros_[i].get();},macro_backing_);
+      saveOrder(); resized(); startTimerHz(12); return;
+    }
+    tickMacroDrag(); return;
+  }
+  if (isShowing() && !ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()) refresh();
+''')
+replace(p, "void MacroKnobSection::reset() {\n  SynthSection::reset();", '''void MacroKnobSection::reset() {
+  bool was_dragging=macro_drag_.active();
+  macro_drag_.cancel([this](int i){return macros_[i].get();},macro_backing_);
+  startTimerHz(12);
+  SynthSection::reset();''')
+replace(p, "  SynthSection::reset();\n  refresh();\n}", """  SynthSection::reset();
+  refresh();
+  if(was_dragging) { resized(); scrolled(); }
+}""")
+# Replace drag methods with common live motion.
+s=read(p)
+start=s.index("void MacroKnobSection::dragMacro(")
+end=s.index("void MacroKnobSection::removeMacro(",start)
+write(p,s[:start]+'''void MacroKnobSection::beginMacroDrag(int slot, Point<int> screen) {
+  if(order_.size()<2 || macro_drag_.active()) return;
+  auto* parent=findParentComponentOfClass<FullInterface>();
+  if(!parent) return;
+  ScopedLock lock(parent->rackGraphicsLock());
+  macro_drag_.begin(slot,screen,content_,macros_[slot].get(),macro_backing_);
+  startTimerHz(60);
+}
+
+void MacroKnobSection::tickMacroDrag() {
+  auto* parent=findParentComponentOfClass<FullInterface>();
+  if(!parent) return;
+  ScopedLock lock(parent->rackGraphicsLock());
+  laying_out_=true;
+  bool changed=macro_drag_.tick(order_,vital::kNumMacros,std::max(1,(int)getPadding()),
+      content_,viewport_,[this](int i){return macros_[i].get();},macro_backing_);
+  laying_out_=false;
+  if(changed) scrolled();
+  if(!macro_drag_.active()) startTimerHz(12);
+}
+
+void MacroKnobSection::dragMacro(Point<int> screen) {
+  if(!macro_drag_.held()) return;
+  macro_drag_.pointer(screen);
+}
+
+void MacroKnobSection::moveMacro(int slot, Point<int> screen) {
+  if(macro_drag_.slot()!=slot || !macro_drag_.held()) return;
+  macro_drag_.pointer(screen);
+  tickMacroDrag();
+  macro_drag_.release();
+  saveOrder();
+  if(auto* gui=findParentComponentOfClass<SynthGuiInterface>()) gui->notifyChange();
+  tickMacroDrag();
+}
+
+'''+s[end:])
+replace(p, "  for (int slot : order_) {\n    auto* macro = macros_[slot].get();\n    paintChildShadow(g,macro);\n    paintChildBackground(g,macro);\n  }", '''  for (int slot : order_) {
+    if(slot==macro_drag_.slot()) continue;
+    auto* macro = macros_[slot].get();
+    paintChildShadow(g,macro);
+    paintChildBackground(g,macro);
+  }
+  if(macro_drag_.active()) {
+    auto* macro=macros_[macro_drag_.slot()].get();
+    paintChildShadow(g,macro); paintChildBackground(g,macro);
+  }''')
+replace(p, "  int scroll_width = std::max(6,(int)findValue(Skin::kLargePadding));", "  int scroll_width = std::max(1,(int)findValue(Skin::kLargePadding));")
+replace(p, "  scroll_->setBounds(width,0,scroll_width,getHeight());", "  scroll_->setBounds(width+1,0,std::max(1,scroll_width-2),getHeight());")
+replace(p, "MacroKnobSection::~MacroKnobSection() {\n  stopTimer();", """MacroKnobSection::~MacroKnobSection() {
+  stopTimer();
+  macro_drag_.cancel([this](int i){return macros_[i].get();},macro_backing_);""")
+# If a resize or edit occurs mid-animation, settle before changing dimensions.
+replace(p, "  laying_out_ = true;\n  int padding = std::max(1,(int)getPadding());", '''  if(macro_drag_.active()) {
+    macro_drag_.cancel([this](int i){return macros_[i].get();},macro_backing_);
+    saveOrder(); startTimerHz(12);
+  }
+  laying_out_ = true;
+  int padding = std::max(1,(int)getPadding());''')
+# Add independent presentation metadata for oscillator order. Stable slot IDs
+# and the patch graph itself are not edited by a visual drag.
+p = "src/common/synth_base.h"
+replace(p, '    void setMacroRackOrder(const String& order) { save_info_["vitamod_macro_order"] = order; }', '''    void setMacroRackOrder(const String& order) { save_info_["vitamod_macro_order"] = order; }
+    String getOscillatorRackOrder() const {
+      auto it = save_info_.find("vitamod_oscillator_order");
+      return it == save_info_.end() ? String("12345678") : it->second;
+    }
+    void setOscillatorRackOrder(const String& order) { save_info_["vitamod_oscillator_order"] = order; }''')
+p = "src/common/load_save.cpp"
+replace(p, '  data["vitamod_macro_order"] = synth->getMacroRackOrder().toStdString();', '''  data["vitamod_macro_order"] = synth->getMacroRackOrder().toStdString();
+  data["vitamod_oscillator_order"] = synth->getOscillatorRackOrder().toStdString();''')
+replace(p, '  state["vitamod_macro_order"] =', '''  state["vitamod_oscillator_order"] = data.count("vitamod_oscillator_order") && data["vitamod_oscillator_order"].is_string()
+      ? String(data["vitamod_oscillator_order"].get<std::string>()) : String("12345678");
+  state["vitamod_macro_order"] =''')
+replace(p, '  save_info["vitamod_macro_order"] = "";', '''  save_info["vitamod_macro_order"] = "";
+  save_info["vitamod_oscillator_order"] = "12345678";''')
+# Oscillator right-side grip with enough room that existing knobs remain usable.
+p = "src/interface/editor_sections/oscillator_section.h"
+replace(p, '#include "open_gl_image_component.h"', '#include "open_gl_image_component.h"\n#include "rack_drag_ui.h"')
+replace(p, "    Point<int> audioJackPoint() const;", '''    RackGrabHandle* grabHandle() { return rack_grab_.get(); }
+    Point<int> audioJackPoint() const;''')
+replace(p, "    void showTtwtSettings();", '''    std::unique_ptr<RackGrabHandle> rack_grab_;
+    int rackGrabWidth() { return std::max(8,(int)(getTitleWidth()*.5f)); }
+    void showTtwtSettings();''')
+p = "src/interface/editor_sections/oscillator_section.cpp"
+replace(p, "  next_distortion_->setShape(Paths::next());", '''  next_distortion_->setShape(Paths::next());
+  rack_grab_ = std::make_unique<RackGrabHandle>(true);
+  addOpenGlComponent(rack_grab_.get());''')
+replace(p, "  int section2_x = getWidth() - 2 * top_row_width - 2 * widget_margin;", "  int section2_x = getWidth() - rackGrabWidth() - 2 * top_row_width - 2 * widget_margin;", 2)
+replace(p, "  int section2_width = getWidth() - section2_x;", "  int section2_width = getWidth() - rackGrabWidth() - section2_x;")
+replace(p, "  ttwt_overlay_.setRounding(findValue(Skin::kWidgetRoundedCorner));", '''  int grab_h = std::max(16,knob_section_height*2/3);
+  int grab_w = rackGrabWidth();
+  rack_grab_->setBounds(getWidth()-grab_w,(getHeight()-grab_h)/2,grab_w,grab_h);
+  rack_grab_->toFront(false);
+  rack_grab_->redrawImage(true);
+  ttwt_overlay_.setRounding(findValue(Skin::kWidgetRoundedCorner));''')
+# Synthesis rack motion and metadata.
+p = "src/interface/editor_sections/synthesis_interface.h"
+replace(p, '#include "patch_depth_dial.h"', '#include "patch_depth_dial.h"\n#include "rack_drag_ui.h"\n\nclass SynthBase;')
+replace(p, "SynthesisInterface(Authentication* auth,", "SynthesisInterface(Authentication* auth, SynthBase* synth,")
+replace(p, "    void refreshPatchMode();", '''    SynthBase* rack_synth_;
+    std::vector<int> oscillator_order_, osc_drag_order_;
+    RackDragMotion oscillator_drag_;
+    RackDragBackdrop oscillator_backing_;
+    void beginOscillatorDrag(int slot,Point<int> screen);
+    void dragOscillator(Point<int> screen);
+    void dropOscillator(Point<int> screen);
+    void tickOscillatorDrag();
+    void commitOscillatorOrder();
+    void cancelOscillatorDrag();
+    void refreshPatchMode();''')
+p = "src/interface/editor_sections/full_interface.cpp"
+replace(p, 'std::make_unique<SynthesisInterface>(&auth_,', 'std::make_unique<SynthesisInterface>(&auth_, synth_data->synth,')
+p = "src/interface/editor_sections/synthesis_interface.cpp"
+replace(p, '#include "synthesis_interface.h"', '#include "synthesis_interface.h"\n#include "macro_rack_order.h"')
+replace(p, "SynthesisInterface::SynthesisInterface(Authentication* auth,", "SynthesisInterface::SynthesisInterface(Authentication* auth, SynthBase* synth,")
+replace(p, ': SynthSection("synthesis") {', ''': SynthSection("synthesis"), rack_synth_(synth) {
+  oscillator_order_=vita_mod::completeRackOrder(vita_mod::decodeMacroOrder(synth->getOscillatorRackOrder().toStdString()),vital::kNumOscillators);''')
+replace(p, "  generator_scroll_->setShrinkLeft(true);", '''  generator_scroll_->setShrinkLeft(true);
+  addOpenGlComponent(&oscillator_backing_);
+  oscillator_backing_.lower();''')
+replace(p, "    oscillators_[i]->addListener(this);", '''    oscillators_[i]->addListener(this);
+    auto* grab=oscillators_[i]->grabHandle();
+    grab->onStart=[this,i](Point<int> screen){beginOscillatorDrag(i,screen);};
+    grab->onDrag=[this](Point<int> screen){dragOscillator(screen);};
+    grab->onDrop=[this](Point<int> screen){dropOscillator(screen);};''')
+replace(p, "      if (!oscillator_presence_[i]->getToggleState()) {", '''      if (!oscillator_presence_[i]->getToggleState()) {
+        oscillator_order_.erase(std::remove(oscillator_order_.begin(),oscillator_order_.end(),i),oscillator_order_.end());
+        oscillator_order_.push_back(i);
+        rack_synth_->setOscillatorRackOrder(String(vita_mod::encodeMacroOrder(oscillator_order_)));''')
+replace(p, "void SynthesisInterface::setAllValues(vital::control_map& controls) {", '''void SynthesisInterface::setAllValues(vital::control_map& controls) {
+  cancelOscillatorDrag();
+  oscillator_order_=vita_mod::completeRackOrder(vita_mod::decodeMacroOrder(rack_synth_->getOscillatorRackOrder().toStdString()),vital::kNumOscillators);''')
+replace(p, "  if (getWidth() <= 0 || getHeight() <= 0) return;\n  laying_out_ = true;", '''  if (getWidth() <= 0 || getHeight() <= 0) return;
+  if(oscillator_drag_.active()) { commitOscillatorOrder(); cancelOscillatorDrag(); }
+  laying_out_ = true;''')
+replace(p, '''  for (int i = 0; i < vital::kNumOscillators; ++i) {
+    auto* presence = oscillator_presence_[i].get();''', '''  for (int i : oscillator_order_) {
+    auto* presence = oscillator_presence_[i].get();''', 2)
+replace(p, """  for (auto& editor : oscillators_)
+    if (editor->isVisible() && generator_content_.isParentOf(editor.get())) {
+      paintChildShadow(g, editor.get());
+      paintChildBackground(g, editor.get());
+    }
+  paintChildShadow(g, sample_section_.get());
+  paintChildBackground(g, sample_section_.get());""", """  for (int i : oscillator_order_) {
+    auto* editor=oscillators_[i].get();
+    if(i!=oscillator_drag_.slot() && editor->isVisible() && generator_content_.isParentOf(editor)) {
+      paintChildShadow(g,editor); paintChildBackground(g,editor);
+    }
+  }
+  paintChildShadow(g, sample_section_.get());
+  paintChildBackground(g, sample_section_.get());
+  if(oscillator_drag_.active()) {
+    auto* editor=oscillators_[oscillator_drag_.slot()].get();
+    paintChildShadow(g,editor); paintChildBackground(g,editor);
+  }""")
+replace(p, "void SynthesisInterface::visibilityChanged() {\n  if (isShowing()) {", '''void SynthesisInterface::visibilityChanged() {
+  if(!isShowing() && oscillator_drag_.active()) { commitOscillatorOrder(); cancelOscillatorDrag(); resized(); }
+  if (isShowing()) {''')
+replace(p, "void SynthesisInterface::timerCallback() {", '''void SynthesisInterface::timerCallback() {
+  if(oscillator_drag_.active()) { tickOscillatorDrag(); return; }''')
+# This method is called by setAllValues, when switching patch modes, and at
+# startup. Do not stop the reorder timer if the user is moving a card.
+replace(p, "  if(active) startTimerHz(30);\n  else { stopTimer(); patch_overlay_->cancelDrag(); hidePatchDepth(); }", '''  if(oscillator_drag_.active()) startTimerHz(60);
+  else if(active) startTimerHz(30);
+  else stopTimer();
+  if(!active) { patch_overlay_->cancelDrag(); hidePatchDepth(); }''')
+write(p,read(p)+'''
+void SynthesisInterface::beginOscillatorDrag(int slot,Point<int> screen) {
+  if(oscillator_drag_.active() || !oscillators_[slot]->isShowing()) return;
+  auto* parent=findParentComponentOfClass<FullInterface>();
+  if(!parent) return;
+  ScopedLock lock(parent->rackGraphicsLock());
+  osc_drag_order_.clear();
+  for(int i:oscillator_order_)
+    if(oscillators_[i]->isVisible() && generator_content_.isParentOf(oscillators_[i].get()))
+      osc_drag_order_.push_back(i);
+  if(osc_drag_order_.size()<2) return;
+  hidePatchDepth();
+  oscillator_drag_.begin(slot,screen,generator_content_,oscillators_[slot].get(),oscillator_backing_);
+  startTimerHz(60);
+}
+
+void SynthesisInterface::tickOscillatorDrag() {
+  auto* parent=findParentComponentOfClass<FullInterface>();
+  if(!parent) return;
+  ScopedLock lock(parent->rackGraphicsLock());
+  laying_out_=true;
+  bool changed=oscillator_drag_.tick(osc_drag_order_,vital::kNumOscillators,std::max(1,(int)getPadding()),
+      generator_content_,generator_viewport_,[this](int i){return oscillators_[i].get();},oscillator_backing_);
+  laying_out_=false;
+  if(changed) rackScrolled();
+  if(!oscillator_drag_.active()) {
+    if(patch_mode_) startTimerHz(30); else stopTimer();
+    updateRackVisibility();
+  }
+}
+
+void SynthesisInterface::dragOscillator(Point<int> screen) {
+  if(!oscillator_drag_.held()) return;
+  oscillator_drag_.pointer(screen);
+}
+
+void SynthesisInterface::dropOscillator(Point<int> screen) {
+  if(!oscillator_drag_.held()) return;
+  oscillator_drag_.pointer(screen); tickOscillatorDrag();
+  oscillator_drag_.release();
+  commitOscillatorOrder(); tickOscillatorDrag();
+}
+
+void SynthesisInterface::commitOscillatorOrder() {
+  if(osc_drag_order_.empty()) return;
+  int index=0;
+  auto next=oscillator_order_;
+  for(int& i:next)
+    if(std::find(osc_drag_order_.begin(),osc_drag_order_.end(),i)!=osc_drag_order_.end())
+      i=osc_drag_order_[index++];
+  if(next==oscillator_order_) return;
+  oscillator_order_=std::move(next);
+  rack_synth_->setOscillatorRackOrder(String(vita_mod::encodeMacroOrder(oscillator_order_)));
+  if(auto* gui=findParentComponentOfClass<SynthGuiInterface>()) gui->notifyChange();
+}
+
+void SynthesisInterface::cancelOscillatorDrag() {
+  oscillator_drag_.cancel([this](int i){return oscillators_[i].get();},oscillator_backing_);
+  osc_drag_order_.clear();
+  if(patch_mode_) startTimerHz(30); else stopTimer();
+}
+''')
+replace(p, "SynthesisInterface::~SynthesisInterface() {\n  stopTimer();", """SynthesisInterface::~SynthesisInterface() {
+  stopTimer();
+  oscillator_drag_.cancel([this](int i){return oscillators_[i].get();},oscillator_backing_);""")
+# Native checks exercise midpoint swaps in both directions, unequal heights,
+# easing, stable slots, preset persistence, and reset migration.
+p = "src/standalone/main.cpp"
+replace(p, '#include "macro_rack_test.h"', '#include "macro_rack_test.h"\n#include "rack_drag_test.h"')
+replace(p, '        ok = ok && macro_ok;', '''        bool drag_ok=vita_mod::rackDragTest();
+        synth.setOscillatorRackOrder("38124567");
+        auto ordered_state=synth.saveToJson();
+        synth.loadInitPreset();
+        drag_ok=drag_ok && synth.getOscillatorRackOrder()=="12345678" &&
+                synth.loadFromJson(ordered_state) && synth.getOscillatorRackOrder()=="38124567";
+        ordered_state.erase("vitamod_oscillator_order");
+        drag_ok=drag_ok && synth.loadFromJson(ordered_state) && synth.getOscillatorRackOrder()=="12345678";
+        std::cout << "Animated rack ordering and oscillator order state: " << (drag_ok ? "passed" : "failed") << newLine;
+        ok = ok && macro_ok && drag_ok;''')
+
 # Distinct preset feature version: older three-oscillator builds must reject
 # newer four-wavetable states rather than indexing beyond their old arrays.
 for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/JuceHeader.h",
@@ -3696,7 +4007,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.8.0").replace("0x10006", "0x10800").replace("1,0,6,0", "1,8,0,0"))
+    write(p, s.replace("1.0.6", "1.9.0").replace("0x10006", "0x10900").replace("1,0,6,0", "1,9,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:
