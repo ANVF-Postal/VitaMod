@@ -31,7 +31,7 @@ struct AudioPlan {
   static constexpr float kPitchDepthSemitones=12.f, kPhaseDepthCycles=0.5f, kCutoffDepthSemitones=48.f;
   using ModBank=std::array<uint64_t,4*kModInputs>;
   uint64_t generators=0,filters=0,control_mask=0;
-  ModBank amplitude{},pitch{},phase{},cutoff{};
+  ModBank amplitude{},pitch{},phase{},cutoff{},wave_warp{},spectral_warp{};
   std::array<ModBank,kFilterParams> filter_params{};
   static int modSource(const ModBank& words,int dest,int lane=0) {
     return int((words[lane*4+dest/2]>>((dest%2)*32))&63u)-1;
@@ -71,7 +71,7 @@ struct AudioPlan {
   uint8_t destinations(int slot) const { return slot<kGenerators ? generator(slot):filter(slot-kGenerators); }
   int order(int step) const { return int((filters>>(kFilters*kMaskBits+step*2))&3); }
   bool operator==(const AudioPlan& b) const { return generators==b.generators && filters==b.filters && control_mask==b.control_mask &&
-    amplitude==b.amplitude && pitch==b.pitch && phase==b.phase && cutoff==b.cutoff && filter_params==b.filter_params; }
+    amplitude==b.amplitude && pitch==b.pitch && phase==b.phase && cutoff==b.cutoff && wave_warp==b.wave_warp && spectral_warp==b.spectral_warp && filter_params==b.filter_params; }
 
   static uint16_t modDependencies(const ModBank& bank,int dest) {
     uint16_t result=0;
@@ -85,7 +85,8 @@ struct AudioPlan {
   std::array<uint16_t,kSources> dependencies() const {
     std::array<uint16_t,kSources> deps{};
     for(int i=0;i<kOscillators;++i)
-      deps[i]=(modDependencies(amplitude,i)|modDependencies(pitch,i)|modDependencies(phase,i))&~uint16_t(1u<<i);
+      deps[i]=((modDependencies(amplitude,i)|modDependencies(pitch,i)|modDependencies(phase,i))&~uint16_t(1u<<i)) |
+              modDependencies(wave_warp,i)|modDependencies(spectral_warp,i);
     for(int i=0;i<kFilters;++i) {
       auto& d=deps[kGenerators+i];
       d=modDependencies(cutoff,i);
@@ -123,7 +124,7 @@ struct VoiceSchedule {
 class AudioPlanExchange {
   std::atomic<uint64_t> sequence_{0},generators_{0},filters_{0},control_mask_{0};
   using AtomicBank=std::array<std::atomic<uint64_t>,4*AudioPlan::kModInputs>;
-  AtomicBank amplitude_{},pitch_{},phase_{},cutoff_{};
+  AtomicBank amplitude_{},pitch_{},phase_{},cutoff_{},wave_warp_{},spectral_warp_{};
   std::array<AtomicBank,kFilterParams> filter_params_{};
   static void write(AtomicBank& to,const AudioPlan::ModBank& from) {
     for(size_t i=0;i<from.size();++i) to[i].store(from[i]);
@@ -134,19 +135,19 @@ class AudioPlanExchange {
  public:
   AudioPlanExchange() {
     AudioPlan empty; write(amplitude_,empty.amplitude); write(pitch_,empty.pitch);
-    write(phase_,empty.phase); write(cutoff_,empty.cutoff);
+    write(phase_,empty.phase); write(cutoff_,empty.cutoff); write(wave_warp_,empty.wave_warp); write(spectral_warp_,empty.spectral_warp);
     for(int i=0;i<kFilterParams;++i) write(filter_params_[i],empty.filter_params[i]);
   }
   void publish(const AudioPlan& plan) {
     sequence_.fetch_add(1); generators_.store(plan.generators); filters_.store(plan.filters); control_mask_.store(plan.control_mask);
-    write(amplitude_,plan.amplitude); write(pitch_,plan.pitch); write(phase_,plan.phase); write(cutoff_,plan.cutoff);
+    write(amplitude_,plan.amplitude); write(pitch_,plan.pitch); write(phase_,plan.phase); write(cutoff_,plan.cutoff); write(wave_warp_,plan.wave_warp); write(spectral_warp_,plan.spectral_warp);
     for(int i=0;i<kFilterParams;++i) write(filter_params_[i],plan.filter_params[i]);
     sequence_.fetch_add(1);
   }
   bool tryRead(AudioPlan& plan) const {
     auto before=sequence_.load(); if(before&1u) return false;
     AudioPlan next; next.generators=generators_.load(); next.filters=filters_.load(); next.control_mask=control_mask_.load();
-    read(amplitude_,next.amplitude); read(pitch_,next.pitch); read(phase_,next.phase); read(cutoff_,next.cutoff);
+    read(amplitude_,next.amplitude); read(pitch_,next.pitch); read(phase_,next.phase); read(cutoff_,next.cutoff); read(wave_warp_,next.wave_warp); read(spectral_warp_,next.spectral_warp);
     for(int i=0;i<kFilterParams;++i) read(filter_params_[i],next.filter_params[i]);
     if(before!=sequence_.load()) return false;
     plan=next; return true;
@@ -159,7 +160,7 @@ static_assert(AudioPlan::kAllSources<63,"Source ID exceeds packed modulation slo
 inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
   PatchGraph validated;
   if (!validated.load(state)) return false;
-  struct Binding { int source=-1; uint8_t destination=0; std::string input,output,amplitude,pitch,phase,cutoff; std::set<std::string> filter_params; bool control=false; };
+  struct Binding { int source=-1; uint8_t destination=0; std::string input,output,amplitude,pitch,phase,cutoff,wave_warp,spectral_warp; std::set<std::string> filter_params; bool control=false; };
   std::map<ModuleId,Binding> bindings;
   std::set<int> used_sources;
   std::set<uint8_t> used_destinations;
@@ -195,6 +196,8 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
           if(p.key=="level") b.amplitude=p.key;
           if(p.key=="pitch") b.pitch=p.key;
           if(p.key=="phase") b.phase=p.key;
+          if(p.key=="wave_warp") b.wave_warp=p.key;
+          if(p.key=="spectral_warp") b.spectral_warp=p.key;
         }
         if(m.kind==Kind::Filter) {
           if(p.key=="cutoff") b.cutoff=p.key;
@@ -218,6 +221,8 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
     if(!b.amplitude.empty() && cable.to.port==b.amplitude) modulation=&next.amplitude;
     else if(!b.pitch.empty() && cable.to.port==b.pitch) modulation=&next.pitch;
     else if(!b.phase.empty() && cable.to.port==b.phase) modulation=&next.phase;
+    else if(!b.wave_warp.empty() && cable.to.port==b.wave_warp) modulation=&next.wave_warp;
+    else if(!b.spectral_warp.empty() && cable.to.port==b.spectral_warp) modulation=&next.spectral_warp;
     else if(!b.cutoff.empty() && cable.to.port==b.cutoff) {modulation=&next.cutoff;dest-=AudioPlan::kGenerators;}
     else if(b.filter_params.count(cable.to.port)) { modulation=&next.filter_params[filterParamIndex(cable.to.port)]; dest-=AudioPlan::kGenerators; }
     if(modulation) {

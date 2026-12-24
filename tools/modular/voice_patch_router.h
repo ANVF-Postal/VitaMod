@@ -97,9 +97,10 @@ class VoicePatchRouter : public SynthModule {
       if(slot<R::kOscillators) {
         auto pitch=modulation(plan.pitch,slot,0,true),phase=modulation(plan.phase,slot,1,true);
         auto level=modulation(plan.amplitude,slot,2,true);
+        auto wave=modulation(plan.wave_warp,slot,3),spectral=modulation(plan.spectral_warp,slot,4);
         p->processPatchOscillator(slot,num_samples,pitch.buffer,pitch.depth*R::kPitchDepthSemitones,
           phase.buffer,phase.depth*R::kPhaseDepthCycles,level.buffer,level.depth,plan.selfPhaseDepth(slot)*R::kPhaseDepthCycles,
-          plan.selfPitchDepth(slot)*R::kPitchDepthSemitones,plan.selfLevelDepth(slot));
+          plan.selfPitchDepth(slot)*R::kPitchDepthSemitones,plan.selfLevelDepth(slot),wave.buffer,wave.depth,spectral.buffer,spectral.depth);
       } else if(slot>=R::kGenerators) {
         int filter=slot-R::kGenerators;
         auto cutoff=modulation(plan.cutoff,filter,0);

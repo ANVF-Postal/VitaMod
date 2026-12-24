@@ -9,7 +9,7 @@ inline Module audioModule(Kind kind, int index=0) {
   switch(kind) {
     case Kind::Oscillator:
       m.host_binding="osc_"+std::to_string(index+1); m.name="OSC "+std::to_string(index+1);
-      m.rack="generators"; m.ports={{"out",PortKind::AudioOut},{"level",PortKind::Parameter,true},{"pitch",PortKind::Parameter,true},{"phase",PortKind::Parameter,true}}; break;
+      m.rack="generators"; m.ports={{"out",PortKind::AudioOut},{"level",PortKind::Parameter,true},{"pitch",PortKind::Parameter,true},{"phase",PortKind::Parameter,true},{"wave_warp",PortKind::Parameter,true},{"spectral_warp",PortKind::Parameter,true}}; break;
     case Kind::Sampler:
       m.host_binding="sample"; m.name="SAMPLER"; m.rack="generators"; m.ports={{"out",PortKind::AudioOut}}; break;
     case Kind::Filter:

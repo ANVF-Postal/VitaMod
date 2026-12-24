@@ -24,6 +24,18 @@ inline bool modularAudioEditorSelfTest() {
       if(!has(filter_targets,b,key) || has(filter_targets,a,key)) return false;
     }
     if(!has(targets,f,"cutoff")) return false;
+    for(auto key:{"wave_warp","spectral_warp"}) {
+      if(!has(targets,b,key) || has(targets,a,key) ||
+          has(compiledPatchDestinations(g.state(),{f,"out"}),a,key)) return false;
+    }
+    Cable wave{{a,"out"},{b,"wave_warp"},.75f},spectral{{a,"out"},{b,"spectral_warp"},-.5f};
+    AudioPlan warp_plan;
+    if(!g.connect(wave)||!g.connect(spectral)||!compileAudioPlan(g.state(),warp_plan)||
+       AudioPlan::modSource(warp_plan.wave_warp,1)!=0||AudioPlan::modSource(warp_plan.spectral_warp,1)!=0||
+       std::abs(AudioPlan::modDepth(warp_plan.wave_warp,1)-.75f)>.001f||
+       std::abs(AudioPlan::modDepth(warp_plan.spectral_warp,1)+.5f)>.001f||
+       !(warp_plan.dependencies()[1]&1u)||g.connect({{b,"out"},{a,"wave_warp"},1.f})||
+       !g.disconnect(wave)||!g.disconnect(spectral)) return false;
     Cable self{{a,"out"},{a,"phase"},.75f};
     Cable self_pitch{{a,"out"},{a,"pitch"},-.5f},self_level{{a,"out"},{a,"level"},.25f};
     if(!g.connect(self) || g.connect(self) || !g.connect(self_pitch) || !g.connect(self_level) ||
@@ -32,12 +44,23 @@ inline bool modularAudioEditorSelfTest() {
     if(!compileAudioPlan(g.state(),feedback) || std::abs(feedback.selfPhaseDepth(0)-.75f)>.001f ||
        std::abs(feedback.selfPitchDepth(0)+.5f)>.001f || std::abs(feedback.selfLevelDepth(0)-.25f)>.001f ||
        feedback.dependencies()[0]!=0 || !g.disconnect(self) || !g.disconnect(self_pitch) || !g.disconnect(self_level)) return false;
+    auto warp_control=g.add(controlSourceModule(0));
+    Cable wave_control{{warp_control,"out"},{b,"wave_warp"},-.25f};
+    Cable spectral_control{{warp_control,"out"},{b,"spectral_warp"},.4f};
+    AudioPlanExchange warp_exchange;
+    AudioPlan warp_read;
+    if(!warp_control||!g.connect(wave)||!g.connect(spectral)||!g.connect(wave_control)||!g.connect(spectral_control)||
+       !compileAudioPlan(g.state(),warp_plan)||AudioPlan::modSource(warp_plan.wave_warp,1,1)!=AudioPlan::kSources||
+       AudioPlan::modSource(warp_plan.spectral_warp,1,1)!=AudioPlan::kSources) return false;
+    warp_exchange.publish(warp_plan);
+    if(!warp_exchange.tryRead(warp_read)||!(warp_read==warp_plan)||!g.disconnect(wave)||!g.disconnect(spectral)||
+       !g.disconnect(wave_control)||!g.disconnect(spectral_control)) return false;
     if(!g.connect({{a,"out"},{b,"phase"},.5f})) return false;
     if(has(compiledPatchDestinations(g.state(),{a,"out"}),b,"phase")) return false;
-    auto control=g.add(controlSourceModule(0));
+    auto control=warp_control;
     if(!control) return false;
     auto control_targets=compiledPatchDestinations(g.state(),{control,"out"});
-    for(auto key:{"level","pitch","phase"}) if(!has(control_targets,b,key)) return false;
+    for(auto key:{"level","pitch","phase","wave_warp","spectral_warp"}) if(!has(control_targets,b,key)) return false;
     if(has(control_targets,f,"in")) return false;
   }
   // All legacy destination/power/serial states, matched against the original
