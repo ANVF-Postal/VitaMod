@@ -8,7 +8,7 @@ namespace vital {
 // ownership. This parent schedules their voice-local DSP in patch mode only.
 class VoicePatchRouter : public SynthModule {
  public:
-  explicit VoicePatchRouter(const vita_mod::AudioPlan* plan) : SynthModule(vita_mod::kControlSources,1),routing_(plan) {
+  explicit VoicePatchRouter(const vita_mod::AudioPlan* plan,VoiceInstances* instances,const int* batch) : SynthModule(vita_mod::kControlSources,1),routing_(plan),instances_(instances),batch_(batch) {
     for(auto& buffer:scratch_) buffer=std::make_shared<Output>();
   }
   Processor* clone() const override { return new VoicePatchRouter(*this); }
@@ -25,6 +25,10 @@ class VoicePatchRouter : public SynthModule {
     const auto& plan=*routing_;
     auto* p=static_cast<ProducersModule*>(getLocalProcessor(producers_));
     auto* f=static_cast<FiltersModule*>(getLocalProcessor(filters_));
+    auto core=[&](int slot) {
+      auto* state=instances_->get(slot,*batch_);
+      return state?static_cast<DynamicOscillatorProcessor*>(state->dsp[0].get()):nullptr;
+    };
     p->preparePatch(num_samples);
     f->preparePatch(num_samples);
     uint32_t wave_enabled=0,spectral_enabled=0;
@@ -40,13 +44,13 @@ class VoicePatchRouter : public SynthModule {
     for(auto d:deps) referenced|=d;
     for(int i=R::kGenerators;i<R::kSources;++i)
       if(plan.destinations(i) || (referenced&(1u<<i))) active|=uint32_t(1u<<i);
-    for(int i=0;i<R::kOscillators;++i) if(p->patchOscillatorActive(i)) {
+    for(int i=0;i<R::kOscillators;++i) if(core(i) && p->patchOscillatorActive(i)) {
       active|=uint32_t(1u<<i);
       deps[i]|=p->patchLegacyDependencies(i);
     }
     auto schedule=vita_mod::VoiceSchedule::build(deps,active);
     for(int i=0;i<R::kOscillators;++i)
-      if(!(schedule.runs&(1u<<i))) p->silencePatchOscillator(i);
+      if(!(schedule.runs&(1u<<i))) p->silencePatchOscillator(core(i),i);
     auto signal=[&](int slot)->const poly_float* {
       if(slot<0 || !(schedule.runs&(1u<<slot))) return nullptr;
       return slot<R::kGenerators?p->patchSignal(slot):f->patchSignal(slot-R::kGenerators);
@@ -107,7 +111,7 @@ class VoicePatchRouter : public SynthModule {
         const bool spectral_on=(spectral_enabled&(1u<<slot))!=0;
         auto wave=wave_on?modulation(plan.wave_warp,slot,3,true):ModSignal{};
         auto spectral=spectral_on?modulation(plan.spectral_warp,slot,4,true):ModSignal{};
-        p->processPatchOscillator(slot,num_samples,pitch.buffer,pitch.depth*R::kPitchDepthSemitones,
+        p->processPatchOscillator(core(slot),slot,num_samples,pitch.buffer,pitch.depth*R::kPitchDepthSemitones,
           phase.buffer,phase.depth*R::kPhaseDepthCycles,level.buffer,level.depth,plan.selfPhaseDepth(slot)*R::kPhaseDepthCycles,
           plan.selfPitchDepth(slot)*R::kPitchDepthSemitones,plan.selfLevelDepth(slot),wave.buffer,wave.depth,spectral.buffer,spectral.depth,
           wave_on?R::selfDepth(plan.wave_warp,slot):0.f,spectral_on?R::selfDepth(plan.spectral_warp,slot):0.f);
@@ -119,13 +123,15 @@ class VoicePatchRouter : public SynthModule {
           auto mod=modulation(plan.filter_params[i],filter,i+1);
           signals[i]={mod.buffer,mod.depth};
         }
-        f->processPatchFilter(filter,num_samples,cutoff.buffer,cutoff.depth*R::kCutoffDepthSemitones,signals);
+        f->processPatchFilter(instances_->get(slot,*batch_),filter,num_samples,cutoff.buffer,cutoff.depth*R::kCutoffDepthSemitones,signals);
       }
       f->routePatchSignal(plan.destinations(slot),signal(slot),num_samples);
     }
   }
  private:
   const vita_mod::AudioPlan* routing_;
+  VoiceInstances* instances_;
+  const int* batch_;
   ProducersModule* producers_=nullptr;
   FiltersModule* filters_=nullptr;
   // Like Vital's existing output buffers, these are overwritten for each SIMD

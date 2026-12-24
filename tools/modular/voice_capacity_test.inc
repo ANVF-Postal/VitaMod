@@ -84,13 +84,36 @@
   engine->allSoundsOff();
   for(int note=60;note<68;++note) engine->noteOn(note,.55f,0,0);
   bool clean=livePeak()>.001f;
+  const unsigned before_edits=engine->instanceBuilds();
   for(int edit=0;edit<48;++edit) {
     clean=pool.setDepth(mod.from,mod.to,edit%2?.5f:-.5f)&&publish_pool()&&clean;
     engine->process(64);
     for(int n=0;n<64;++n) for(int lane=0;lane<2;++lane)
       clean=std::isfinite(engine->output(0)->buffer[n][lane])&&clean;
   }
+  bool reused=before_edits==engine->instanceBuilds();
+  // Remove and recreate on the same bindings without a render between edits.
+  bool removed=pool.erase(oscs[8])==EditResult::Changed &&
+               pool.erase(processors[4])==EditResult::Changed && publish_pool();
+  auto replacement=pool.add(audioModule(Kind::Oscillator,8));
+  auto new_filter=pool.add(audioModule(Kind::Filter,4));
+  bool replaced=removed && replacement!=oscs[8] && new_filter!=processors[4] &&
+    audioConnect(pool,replacement,new_filter) && audioConnect(pool,new_filter,master_id) &&
+    publish_pool() && engine->instanceBuilds()==before_edits+2;
+  controls["filter_5_on"]->set(1.f);
+  controls["filter_5_cutoff"]->set(110.f);
+  for(int model=0;model<vital::constants::kNumFilterModels;++model) {
+    controls["filter_5_model"]->set(float(model));
+    engine->process(64);
+    for(int n=0;n<64;++n) for(int lane=0;lane<2;++lane)
+      clean=clean&&std::isfinite(engine->output(0)->buffer[n][lane]);
+  }
+  synth.collectPatchInstances();
+  controls["filter_5_on"]->set(0.f);
+  replaced=replaced && livePeak()>.001f;
   engine->allSoundsOff();
+  std::cout<<"DSP reuse, delete and recreate "<<reused<<", "<<replaced<<newLine;
+  ok=ok&&reused&&replaced;
   std::cout<<"Pool reorder, recall, live edits, plan bytes "<<reordered<<", "<<recalled<<", "<<clean<<", "<<sizeof(Plan)<<newLine;
   ok=ok&&migrated&&audio_ok&&recalled&&clean;
 }
