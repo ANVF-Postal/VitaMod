@@ -258,3 +258,7 @@ Wave and spectral amounts share a normalized 0–1 range across algorithms. Swit
 The rack test switches Bend to Quantize and Low Pass to Vocode and back on held notes, checking finite output, base values and graph identity. For manual testing, also check the knob arcs and double-click defaults after each switch. Wave updates per internal sample and spectral updates follow the existing table refresh.
 
 The roadmap's delay and gain/mix work starts with scalar reference operations for normalized signals. The test covers a one-internal-sample delay across uneven blocks, signed feedback, lane isolation, reset, clipping and nonfinite inputs. These are not rack modules yet. Voice scheduling, safe graph swaps, cycle validation and polyphonic CPU checks remain before enabling new feedback edges.
+
+## 1.18.2 — glance list color correction
+
+The source list now draws a one-pixel rounded outline in opaque `#161819` with a transparent interior. The color no longer depends on blending black over the background.

@@ -6183,9 +6183,8 @@ p="src/interface/editor_sections/modulation_interface.cpp"
 replace(p,'''  g.saveState();
   g.reduceClipRegion(source_viewport_.getBounds());
   for (auto* button : source_order_)''','''  auto source_panel=source_viewport_.getBounds();
-  g.setColour(findColour(Skin::kBody,true).darker(.35f));
-  g.fillRoundedRectangle(source_panel.toFloat(),findValue(Skin::kBodyRounding));
-  paintBorder(g,source_panel);
+  g.setColour(Colour(0xff161819));
+  g.drawRoundedRectangle(source_panel.toFloat().reduced(.5f),findValue(Skin::kBodyRounding),1.f);
   g.saveState();
   g.reduceClipRegion(source_panel);
   for (auto* button : source_order_)''')
@@ -6193,7 +6192,7 @@ replace(p,'''  if(!source_order_.empty()) {
     auto occupied=getLocalArea(&source_content_,Rectangle<int>(0,0,source_content_.getWidth(),
         int(source_order_.size())*source_tab_height_)).getIntersection(source_viewport_.getBounds());
     if(!occupied.isEmpty()) paintTabShadow(g,occupied);
-  }''','  // The glance panel has its own single recessed border, even with no rows.')
+  }''','  // The glance panel has its own single outline, even with no rows.')
 # Expand the existing feedback core to the other two oscillator parameters.
 p="src/synthesis/producers/synth_oscillator.h"
 replace(p,'float self_cycles=0.f,const poly_float* feedback_level=nullptr,float feedback_level_depth=0.f) {',
@@ -6326,12 +6325,6 @@ replace(p,'          ok=ok&&self_ok;','''
           ok=ok&&more_feedback;''')
 
 
-# Outline only, no solid grey fill in the glance list.
-p="src/interface/editor_sections/modulation_interface.cpp"
-replace(p,'''  g.setColour(findColour(Skin::kBody,true).darker(.35f));
-  g.fillRoundedRectangle(source_panel.toFloat(),findValue(Skin::kBodyRounding));
-  paintBorder(g,source_panel);''','''  g.setColour(Colours::black.withAlpha(.7f));
-  g.drawRoundedRectangle(source_panel.toFloat().reduced(.5f),findValue(Skin::kBodyRounding),1.f);''')
 # New destinations are rotary rings, not their full labels/hit rectangles.
 p="src/interface/editor_sections/oscillator_section.h"
 replace(p,'    Rectangle<int> audioPhaseBounds() const;','''    Rectangle<int> audioPhaseBounds() const;
@@ -6498,7 +6491,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.18.1").replace("0x10006", "0x11201").replace("1,0,6,0", "1,18,1,0"))
+    write(p, s.replace("1.0.6", "1.18.2").replace("0x10006", "0x11202").replace("1,0,6,0", "1,18,2,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:
