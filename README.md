@@ -2,11 +2,13 @@
 
 VitaMod is a polyphonic modular synthesizer for Windows x64. The current instrument uses the pinned Vital 1.0.6 source in `vital-fork/` and builds as a standalone application and VST3.
 
+[Development roadmap](ROADMAP.md) · [Engine architecture and Vital preset import plan](ARCHITECTURE.md)
+
 ## Current Windows build
 
 1. Open [VitaMod fork offline Windows builds](https://github.com/ANVF-Postal/VitaMod/actions/workflows/vital-fork-windows.yml) and choose a successful run for your branch.
 2. Download and extract `VitaMod-Fork-Windows-x64` for standalone or `VitaMod-Fork-VST3-Windows-x64` for the plugin. The matching source archive is `VitaMod-Fork-corresponding-source`.
-3. Follow the [build notes, smoke tests and roadmap](docs/Vital-fork-first-build.md).
+3. Follow the [build notes and smoke tests](docs/Vital-fork-first-build.md).
 
 For development, edit the modular sources in `tools/modular/` and the checked transformations in `tools/prepare-vitafork.py`. Generate a fresh build tree with `python tools/prepare-vitafork.py vital-fork fork-build-source`. The [Windows workflow](.github/workflows/vital-fork-windows.yml) contains the exact build and test commands. Keep the pinned source intact.
 
