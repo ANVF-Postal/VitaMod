@@ -4,6 +4,28 @@
 namespace vita_mod {
 inline bool modularAudioEditorSelfTest() {
   using D=LegacyDestination;
+  // A cable at zero depth stays editable but consumes no signal. OSC 1
+  // switching to FM from OSC 2 must not form a runtime cycle in that case.
+  {
+    PatchGraph g;
+    auto a=g.add(audioModule(Kind::Oscillator,0));
+    auto b=g.add(audioModule(Kind::Oscillator,1));
+    auto out=g.add(audioModule(Kind::Master));
+    Cable wave{{a,"out"},{b,"wave_warp"},.25f};
+    if(!audioConnect(g,b,out) || !g.connect(wave)) return false;
+    for(float depth:{0.f,.75f,-.5f,0.f}) {
+      AudioPlan plan;
+      if(!g.setDepth(wave.from,wave.to,depth)) return false;
+      if(!compileAudioPlan(g.state(),plan) || AudioPlan::modSource(plan.wave_warp,1)!=0) return false;
+      auto deps=plan.dependencies();
+      if(VoiceSchedule::build(deps,7).runs!=7) return false;
+      deps[0]|=1u<<1;
+      auto fm=VoiceSchedule::build(deps,7);
+      if(depth==0.f) {
+        if(fm.runs!=7 || fm.order[0]!=1) return false;
+      } else if(fm.runs!=4) return false; // real loop silenced, independent OSC 3 runs
+    }
+  }
   // Exercise precisely the destination list used by the on-screen overlay.
   // Independent oscillators accept all three parameters; a downstream filter
   // cannot modulate its upstream oscillator without an explicit delay.

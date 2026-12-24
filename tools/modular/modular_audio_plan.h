@@ -77,7 +77,9 @@ struct AudioPlan {
     uint16_t result=0;
     for(int lane=0;lane<kModInputs;++lane) {
       int source=modSource(bank,dest,lane);
-      if(source>=0 && source<kSources) result|=uint16_t(1u<<source);
+      // Match the router's zero-depth bypass, including quantized zero.
+      // Keep the cable in the bank and in authoring-time cycle checks.
+      if(source>=0 && source<kSources && modDepth(bank,dest,lane)!=0.f) result|=uint16_t(1u<<source);
     }
     return result;
   }

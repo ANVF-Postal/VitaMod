@@ -262,3 +262,11 @@ The roadmap's delay and gain/mix work starts with scalar reference operations fo
 ## 1.18.2 — glance list color correction
 
 The source list now draws a one-pixel rounded outline in opaque `#161819` with a transparent interior. The color no longer depends on blending black over the background.
+
+## 1.18.3 — zero-depth modulation and FM routing
+
+The voice scheduler now ignores audio modulation inputs whose compiled depth is zero. Cables remain editable and take up their original slots. Authoring still rejects direct cycles. Runtime FM/RM loops at nonzero depth still silence the affected voices until the dependency clears.
+
+For a listening test, start with two active oscillators at low volume. Send only OSC 2 to OUT, select Bend on OSC 2 and patch OSC 1 OUT to OSC 2 wave warp at zero depth. Select FM from OSC 2 on OSC 1. OSC 2 should keep sounding. Raise the cable depth to create a loop, then return it to zero. The loop should mute and recover. Save and reload the zero-depth patch and confirm the cable remains connected and audible output continues.
+
+The Windows fork workflow now covers modular source changes and pull requests targeting main or vital-base-experiment.

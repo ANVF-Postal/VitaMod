@@ -1,12 +1,26 @@
 # VitaMod
 
+VitaMod is a polyphonic modular synthesizer for Windows x64. The current instrument uses the pinned Vital 1.0.6 source in `vital-fork/` and builds as a standalone application and VST3.
+
+## Current Windows build
+
+1. Open [VitaMod fork offline Windows builds](https://github.com/ANVF-Postal/VitaMod/actions/workflows/vital-fork-windows.yml) and choose a successful run for your branch.
+2. Download and extract `VitaMod-Fork-Windows-x64` for standalone or `VitaMod-Fork-VST3-Windows-x64` for the plugin. The matching source archive is `VitaMod-Fork-corresponding-source`.
+3. Follow the [build notes, smoke tests and roadmap](docs/Vital-fork-first-build.md).
+
+For development, edit the modular sources in `tools/modular/` and the checked transformations in `tools/prepare-vitafork.py`. Generate a fresh build tree with `python tools/prepare-vitafork.py vital-fork fork-build-source`. The [Windows workflow](.github/workflows/vital-fork-windows.yml) contains the exact build and test commands. Keep the pinned source intact.
+
+## Earlier Graph Lab prototype
+
+The following CMake instructions and CLAP target apply to the earlier prototype.
+
 Open-source polyphonic modular synthesizer project for Windows x64, with VST3 and CLAP targets and a standalone instrument. Inspired by flexible patching workflows; not affiliated with Vital, Vitalium, u-he, or Image-Line.
 
 **Sprint 2 / 0.2.0 — Graph Lab:** a development candidate with 16 voices, up to 32 dynamic modules and 96 connections, original band-limited wavetable frames, Vital-derived scalar DSP primitives, sample-rate routing, explicit delayed feedback, ADSR/LFO/random, macros, one-pole filter, VCA and versioned patches. A preliminary routing editor and onscreen keyboard replace the generic editor. This is not the final visual design or full Vital oscillator port.
  
 See [Sprint 2 architecture and consolidated testing checklist](docs/Sprint-2.md).
 
-## Build on Windows x64
+### Build Graph Lab on Windows x64
 
 Install Git, CMake 3.22 or newer and Visual Studio 2022 (Desktop development with C++, MSVC v143 and Windows SDK). Run from a PowerShell terminal with Git available:
 
@@ -34,7 +48,7 @@ Expected outputs (verify actual build artifacts):
 - `build/VitaMod_artefacts/Release/CLAP/VitaMod.clap`
 - `build/VitaMod_artefacts/Release/Standalone/VitaMod.exe`
 
-## FL Studio smoke test (not yet verified)
+### FL Studio smoke test (not yet verified)
 
 1. Run the standalone first, choose an audio device and MIDI input, play notes.
 2. Copy the complete VST3 bundle to `C:\Program Files\Common Files\VST3`.
