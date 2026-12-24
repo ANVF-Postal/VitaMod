@@ -7,26 +7,53 @@ namespace vita_mod {
 constexpr int kVoiceRowBreak=-1;
 // IDs 0..generators-1 are full-width (including the sampler), the rest
 // are half-width processors. Neither display order nor packing changes DSP IDs.
-inline std::string encodeVoiceRack(const std::vector<int>& order) {
-  std::string result;
+// Persist typed host bindings instead of capacity-dependent runtime indices.
+// Older racks used 1..8 for oscillators, 9 for the sampler and A..D for filters.
+inline std::string encodeVoiceRack(const std::vector<int>& order,int generators) {
+  std::string result="v2:";
   for(int id:order) {
-    if(id==kVoiceRowBreak) result+='|';
-    else if(id>=0 && id<35) result+=id<9?char('1'+id):char('A'+id-9);
+    if(id==kVoiceRowBreak) result+="|";
+    else if(id==generators-1) result+="s";
+    else if(id<generators) result+="o"+std::to_string(id+1);
+    else result+="f"+std::to_string(id-generators+1);
+    result+=",";
   }
   return result;
 }
 inline std::vector<int> decodeVoiceRack(const std::string& text,const std::string& gen,
                                        const std::string& fil,int generators,int filters) {
   std::vector<int> order;
-  if(!text.empty()) {
+  const int sampler=generators-1;
+  if(text.compare(0,3,"v2:")==0) {
+    size_t pos=3;
+    while(pos<text.size()) {
+      auto end=text.find(',',pos);
+      if(end==std::string::npos) end=text.size();
+      char type=text[pos++];
+      if(type=='|' && pos==end) order.push_back(kVoiceRowBreak);
+      else if(type=='s' && pos==end) order.push_back(sampler);
+      else if((type=='o'||type=='f') && end>pos && end-pos<=3) {
+        int slot=0;
+        for(;pos<end;++pos) {
+          if(text[pos]<'0'||text[pos]>'9') {slot=0;break;}
+          slot=slot*10+text[pos]-'0';
+        }
+        if(slot>0 && slot<=(type=='o'?sampler:filters))
+          order.push_back((type=='o'?0:generators)+slot-1);
+      }
+      pos=end+1;
+    }
+  } else {
     for(char c:text) {
       if(c=='|') order.push_back(kVoiceRowBreak);
-      else if(c>='1' && c<='9') order.push_back(c-'1');
-      else if(c>='A' && c<='Z') order.push_back(9+c-'A');
+      else if(c=='9') order.push_back(sampler);
+      else if(c>='1' && c<='8') order.push_back(c-'1');
+      else if(c>='A' && c<='D') order.push_back(generators+c-'A');
     }
   }
-  // Legacy order is also the fallback for missing/invalid entries.
-  for(int i:decodeRackSlots(gen,generators)) order.push_back(i);
+  // Legacy split order is a fallback for missing cards. Slot 9 was sampler.
+  for(int i:decodeRackSlots(gen,9)) order.push_back(i==8?sampler:i);
+  for(int i=8;i<sampler;++i) order.push_back(i);
   for(int i:decodeRackSlots(fil,filters)) order.push_back(generators+i);
   std::vector<int> result;
   for(int id:order) {

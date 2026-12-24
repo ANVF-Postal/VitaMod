@@ -10,7 +10,7 @@ import json
 import re
 import shutil
 
-from vitafork import controls, feedback, filters, rack, routing, warp
+from vitafork import capacity, controls, feedback, filters, rack, routing, warp
 
 parser = argparse.ArgumentParser()
 parser.add_argument("source", type=Path)
@@ -4713,6 +4713,7 @@ feedback.phase_test(replace)
 rack.glance_outline(replace)
 feedback.pitch_and_level(replace)
 warp.apply(replace, modular)
+capacity.apply(write, replace, modular)
 
 # Distinct preset feature version: older three-oscillator builds must reject
 # newer four-wavetable states rather than indexing beyond their old arrays.
@@ -4722,7 +4723,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.19.0").replace("0x10006", "0x11300").replace("1,0,6,0", "1,19,0,0"))
+    write(p, s.replace("1.0.6", "1.20.0").replace("0x10006", "0x11400").replace("1,0,6,0", "1,20,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

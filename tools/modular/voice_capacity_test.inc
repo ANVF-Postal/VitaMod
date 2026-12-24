@@ -1,0 +1,96 @@
+// VitaMod contributors. GPL-3.0-or-later.
+// Exercise the same host controls, DSP and serializer as the instrument.
+{
+  using Plan=vita_mod::AudioPlan;
+  synth.loadInitPreset();
+  auto old=synth.saveToJson();
+  old["synth_version"]="1.19.0";
+  old["vitamod_voice_order"]="9A1B2C3D45678";
+  auto& values=old["settings"];
+  while(values["wavetables"].size()>8) values["wavetables"].erase(values["wavetables"].size()-1);
+  bool appended=false,stable=true;
+  for(int i=0;i<vital::Parameters::getNumParameters();++i) {
+    const auto& detail=*vital::Parameters::getDetails(i);
+    if(detail.version_added==0x011400) {
+      appended=true;
+      values.erase(detail.name);
+    } else if(appended) stable=false;
+  }
+  controls["osc_9_rack_present"]->set(1.f);
+  controls["filter_5_rack_present"]->set(1.f);
+  bool migrated=appended && stable && synth.loadFromJson(old) &&
+    controls["osc_9_rack_present"]->value()==0.f && controls["filter_5_rack_present"]->value()==0.f;
+  auto order=decodeVoiceRack(synth.getVoiceRackOrder().toStdString(),"","",Plan::kGenerators,Plan::kFilters);
+  migrated=migrated && order.size()==Plan::kSources && order[0]==Plan::kOscillators && order[1]==Plan::kGenerators;
+  std::cout<<"Legacy sampler, filter order and appended host parameters "<<migrated<<newLine;
+  synth.loadInitPreset();
+  controls["sample_on"]->set(0.f);
+  for(int i=1;i<=Plan::kOscillators;++i) {
+    std::string prefix="osc_"+std::to_string(i);
+    controls[prefix+"_rack_present"]->set(1.f);
+    controls[prefix+"_on"]->set(i==9||i==12?1.f:0.f);
+    controls[prefix+"_level"]->set(.7f);
+    controls[prefix+"_random_phase"]->set(0.f);
+  }
+  controls["osc_12_transpose"]->set(24.f);
+  for(int i=1;i<=Plan::kFilters;++i) {
+    std::string prefix="filter_"+std::to_string(i);
+    controls[prefix+"_rack_present"]->set(1.f);
+    controls[prefix+"_on"]->set(0.f);
+    controls[prefix+"_model"]->set(vital::constants::kDigital);
+    controls[prefix+"_mix"]->set(1.f);
+    controls[prefix+"_cutoff"]->set(8.f);
+  }
+  PatchGraph pool;
+  std::array<ModuleId,Plan::kOscillators> oscs{};
+  std::array<ModuleId,Plan::kFilters> processors{};
+  for(int i=0;i<Plan::kOscillators;++i) oscs[i]=pool.add(audioModule(Kind::Oscillator,i));
+  for(int i=0;i<Plan::kFilters;++i) processors[i]=pool.add(audioModule(Kind::Filter,i));
+  auto master_id=pool.add(audioModule(Kind::Master));
+  auto publish_pool=[&](){return synth.setModularAudioGraph(pool.state());};
+  bool linked=audioConnect(pool,oscs[8],processors[4])&&audioConnect(pool,processors[4],processors[5])&&
+              audioConnect(pool,processors[5],master_id)&&publish_pool();
+  float dry=rawNotePeak();
+  controls["filter_5_on"]->set(1.f);
+  float low=rawNotePeak();
+  controls["filter_5_on"]->set(0.f);
+  controls["filter_6_on"]->set(1.f);
+  float last=rawNotePeak();
+  controls["filter_6_on"]->set(0.f);
+  double normal=motion();
+  Cable mod{{oscs[11],"out"},{oscs[8],"phase"},.85f};
+  linked=linked&&pool.connect(mod)&&publish_pool();
+  double altered=motion();
+  bool audio_ok=linked&&dry>.001f&&low>=0&&last>=0&&low<dry*.7f&&last<dry*.7f&&
+      normal>0&&altered>0&&std::abs(normal-altered)>.03*normal;
+  std::cout<<"OSC9 via FILTER5/6 dry, filtered, filtered, OSC12 phase before/after "
+           <<dry<<", "<<low<<", "<<last<<", "<<normal<<", "<<altered<<newLine;
+  bool reordered=pool.reorder(oscs[8],0,ReorderPolicy::PreserveWiring)==EditResult::Changed &&
+      pool.reorder(processors[4],0,ReorderPolicy::PreserveWiring)==EditResult::Changed && publish_pool();
+  insertVoiceRackAfter(order,8,Plan::kOscillators);
+  insertVoiceRackAfter(order,Plan::kGenerators+4,8);
+  auto typed=encodeVoiceRack(order,Plan::kGenerators);
+  synth.setVoiceRackOrder(String(typed));
+  auto snapshot=synth.saveToJson();
+  synth.loadInitPreset();
+  GraphState restored_pool;
+  Plan compiled_pool;
+  bool recalled=reordered&&synth.loadFromJson(snapshot)&&synth.getModularAudioGraph(restored_pool)&&
+    encodePatchGraph<json>(restored_pool)==snapshot["vitamod_audio_graph"]&&
+    decodeVoiceRack(synth.getVoiceRackOrder().toStdString(),"","",Plan::kGenerators,Plan::kFilters)==order&&
+    compileAudioPlan(restored_pool,compiled_pool)&&compiled_pool.instances[8]==oscs[8]&&
+    compiled_pool.instances[Plan::kGenerators+4]==processors[4]&&
+    controls["osc_12_transpose"]->value()==24.f&&controls["filter_5_cutoff"]->value()==8.f;
+  engine->allSoundsOff();
+  for(int note=60;note<68;++note) engine->noteOn(note,.55f,0,0);
+  bool clean=livePeak()>.001f;
+  for(int edit=0;edit<48;++edit) {
+    clean=pool.setDepth(mod.from,mod.to,edit%2?.5f:-.5f)&&publish_pool()&&clean;
+    engine->process(64);
+    for(int n=0;n<64;++n) for(int lane=0;lane<2;++lane)
+      clean=std::isfinite(engine->output(0)->buffer[n][lane])&&clean;
+  }
+  engine->allSoundsOff();
+  std::cout<<"Pool reorder, recall, live edits, plan bytes "<<reordered<<", "<<recalled<<", "<<clean<<", "<<sizeof(Plan)<<newLine;
+  ok=ok&&migrated&&audio_ok&&recalled&&clean;
+}

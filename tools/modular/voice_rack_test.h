@@ -5,7 +5,7 @@ namespace vita_mod {
 inline bool voiceRackTest() {
   const int g=9,f=4,w=800,gap=8;
   auto order=decodeVoiceRack("","938124567","3142",g,f);
-  if(encodeVoiceRack(order)!="938124567CADB") return false;
+  if(order!=std::vector<int>({8,2,7,0,1,3,4,5,6,11,9,12,10})) return false;
   if(decodeVoiceRack("A19B2C3D45678","","",g,f)!=std::vector<int>({9,0,8,10,1,11,2,12,3,4,5,6,7})) return false;
   auto bad=decodeVoiceRack("ZZ11AB?","938124567","3142",g,f);
   if(bad.size()!=13 || bad[0]!=0 || bad[1]!=9 || bad[2]!=10) return false;
@@ -39,13 +39,13 @@ inline bool voiceRackTest() {
   if(r.cards[10].y!=r.cards[11].y || r.cards[9].y==r.cards[10].y ||
      std::find(mixed.begin(),mixed.end(),kVoiceRowBreak)==mixed.end()) return false;
   auto saved=mergeVoiceRackOrder(order,mixed);
-  auto restored=decodeVoiceRack(encodeVoiceRack(saved),"","",g,f);
+  auto restored=decodeVoiceRack(encodeVoiceRack(saved,g),"","",g,f);
   if(restored!=saved) return false;
   if(voicePickerScrollOffset(300,80,480)!=260 || voicePickerContentHeight(550,400,260)!=660 ||
      voicePickerScrollOffset(300,0,100)!=0) return false;
   auto merged=mergeVoiceRackOrder(order,visible);
   if(merged.size()!=order.size()) return false;
   std::vector<int> projected; for(int id:merged) if(std::find(visible.begin(),visible.end(),id)!=visible.end()) projected.push_back(id);
-  return projected==visible && decodeVoiceRack(encodeVoiceRack(merged),"","",g,f)==merged;
+  return projected==visible && decodeVoiceRack(encodeVoiceRack(merged,g),"","",g,f)==merged;
 }
 }

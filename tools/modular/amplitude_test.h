@@ -18,7 +18,7 @@ inline bool amplitudeSelfTest() {
   if(!g.connect({{smp,"out"},{b,"level"},1.f}) || !compileAudioPlan(g.state(),plan) || !g.undo()) return false;
   if(!g.connect({{filter,"out"},{a,"level"},1.f}) || !compileAudioPlan(g.state(),plan) || !g.undo()) return false;
   if(!g.connect({{smp,"out"},{a,"level"},-0.75f}) || !compileAudioPlan(g.state(),plan) ||
-     plan.amplitudeSource(7)!=8 || std::abs(plan.amplitudeDepth(7)+.75f)>0.001f) return false;
+     plan.amplitudeSource(7)!=AudioPlan::kOscillators || std::abs(plan.amplitudeDepth(7)+.75f)>0.001f) return false;
   AudioPlanExchange exchange; AudioPlan read;
   exchange.publish(plan);
   if(!exchange.tryRead(read) || !(read==plan)) return false;

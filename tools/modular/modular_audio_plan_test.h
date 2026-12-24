@@ -19,18 +19,18 @@ inline bool modularAudioPlanSelfTest() {
       !link(o,master) || !link(smp,f1) || !link(f2,f1) || !link(f1,fx)) return false;
   if(!compileAudioPlan(g.state(),plan) || !plan.explicitRouting() || plan.order(0)!=1 || plan.order(1)!=0 ||
       plan.generator(7)!=(AudioPlan::kFilter2|AudioPlan::kMaster) ||
-      plan.generator(8)!=AudioPlan::kFilter1 || plan.filter(0)!=AudioPlan::kEffects ||
+      plan.generator(AudioPlan::kOscillators)!=AudioPlan::kFilter1 || plan.filter(0)!=AudioPlan::kEffects ||
       plan.filter(1)!=AudioPlan::kFilter1 || plan.generator(0)) return false;
   AudioPlan saved=plan;
   // Reject unsupported module and modulation without altering the old compiled plan.
-  auto bad=g.add(testModule(K::Oscillator,S::Voice,"OSC 9","generators","osc_9",{{"out",P::AudioOut}}));
+  auto bad=g.add(testModule(K::Oscillator,S::Voice,"Out of pool","generators",("osc_"+std::to_string(AudioPlan::kOscillators+1)).c_str(),{{"out",P::AudioOut}}));
   if(!bad || compileAudioPlan(g.state(),plan) || !(plan==saved) || !g.undo()) return false;
   if(!g.connect({{smp,"out"},{o,"warp"},.5f}) || compileAudioPlan(g.state(),plan) ||
       !(plan==saved) || !g.undo()) return false;
   // Empty graph explicitly mutes all generator routes, but still has master.
   PatchGraph empty;
   if(!empty.add(testModule(K::Master,S::Global,"OUT","destinations","",{{"in",P::AudioIn}})) ||
-      !compileAudioPlan(empty.state(),plan) || plan.generators!=AudioPlan::kExplicit) return false;
+      !compileAudioPlan(empty.state(),plan) || !plan.explicitRouting()) return false;
   AudioPlanExchange exchange;
   AudioPlan read;
   exchange.publish(saved);

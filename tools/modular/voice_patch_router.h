@@ -27,21 +27,21 @@ class VoicePatchRouter : public SynthModule {
     auto* f=static_cast<FiltersModule*>(getLocalProcessor(filters_));
     p->preparePatch(num_samples);
     f->preparePatch(num_samples);
-    uint16_t wave_enabled=0,spectral_enabled=0;
+    uint32_t wave_enabled=0,spectral_enabled=0;
     for(int i=0;i<R::kOscillators;++i) {
-      if(p->patchWarpEnabled(i,false)) wave_enabled|=uint16_t(1u<<i);
-      if(p->patchWarpEnabled(i,true)) spectral_enabled|=uint16_t(1u<<i);
+      if(p->patchWarpEnabled(i,false)) wave_enabled|=uint32_t(1u<<i);
+      if(p->patchWarpEnabled(i,true)) spectral_enabled|=uint32_t(1u<<i);
     }
     auto deps=plan.dependencies(wave_enabled,spectral_enabled);
-    uint16_t active=uint16_t(1u<<R::kOscillators);
+    uint32_t active=uint32_t(1u<<R::kOscillators);
     // Do not render a filter with no consumer. A filter used solely as a
     // modulation source still runs, even if it has no ordinary audio route.
-    uint16_t referenced=0;
+    uint32_t referenced=0;
     for(auto d:deps) referenced|=d;
     for(int i=R::kGenerators;i<R::kSources;++i)
-      if(plan.destinations(i) || (referenced&(1u<<i))) active|=uint16_t(1u<<i);
+      if(plan.destinations(i) || (referenced&(1u<<i))) active|=uint32_t(1u<<i);
     for(int i=0;i<R::kOscillators;++i) if(p->patchOscillatorActive(i)) {
-      active|=uint16_t(1u<<i);
+      active|=uint32_t(1u<<i);
       deps[i]|=p->patchLegacyDependencies(i);
     }
     auto schedule=vita_mod::VoiceSchedule::build(deps,active);

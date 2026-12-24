@@ -9,7 +9,7 @@ def apply(read, write, replace, modular):
     replace(p,"      void process(int num_samples) override;",'''      void process(int num_samples) override;
       void preparePatch(int num_samples);
       bool patchOscillatorActive(int slot) const;
-      uint16_t patchLegacyDependencies(int slot) const;
+      uint32_t patchLegacyDependencies(int slot) const;
       void silencePatchOscillator(int slot);
       const poly_float* patchSignal(int slot) const;
       void processPatchOscillator(int slot,int samples,const poly_float* pitch,float semitones,
@@ -43,11 +43,11 @@ def apply(read, write, replace, modular):
     for(int i=0;i<kNumOutputs;++i) utils::zeroBuffer(output(i)->buffer,num_samples);
   }
   bool ProducersModule::patchOscillatorActive(int slot) const { return oscillators_[slot]->isProcessingEnabled(); }
-  uint16_t ProducersModule::patchLegacyDependencies(int slot) const {
-    uint16_t mask=0;
+  uint32_t ProducersModule::patchLegacyDependencies(int slot) const {
+    uint32_t mask=0;
     auto distortion=oscillators_[slot]->getDistortionType();
-    if(SynthOscillator::isFirstModulation(distortion)) mask|=uint16_t(1u<<getFirstModulationIndex(slot));
-    if(SynthOscillator::isSecondModulation(distortion)) mask|=uint16_t(1u<<getSecondModulationIndex(slot));
+    if(SynthOscillator::isFirstModulation(distortion)) mask|=uint32_t(1u<<getFirstModulationIndex(slot));
+    if(SynthOscillator::isSecondModulation(distortion)) mask|=uint32_t(1u<<getSecondModulationIndex(slot));
     return mask;
   }
   void ProducersModule::silencePatchOscillator(int slot) {
@@ -72,7 +72,7 @@ def apply(read, write, replace, modular):
     p="src/synthesis/modules/filters_module.h"
     replace(p,"      void processExplicit(int num_samples, const vita_mod::AudioPlan& routing);",'''      void preparePatch(int samples);
       void processPatchFilter(int slot,int samples,const poly_float* cutoff,float semitones);
-      void routePatchSignal(uint8_t destinations,const poly_float* buffer,int samples);
+      void routePatchSignal(uint16_t destinations,const poly_float* buffer,int samples);
       const poly_float* patchSignal(int slot) const;''')
     replace(p,"    protected:\n      const vita_mod::AudioPlan*",'''    protected:
       FilterModule* patchModule(int slot) const { return slot==0?filter_1_:slot==1?filter_2_:extra_filters_[slot-2]; }
@@ -100,7 +100,7 @@ def apply(read, write, replace, modular):
     auto* module=patchModule(slot);
     return module->isOn()?module->output()->buffer:patchInput(slot)->buffer;
   }
-  void FiltersModule::routePatchSignal(uint8_t destinations,const poly_float* buffer,int samples) {
+  void FiltersModule::routePatchSignal(uint16_t destinations,const poly_float* buffer,int samples) {
     using R=vita_mod::AudioPlan;
     if(!buffer) return;
     for(int i=0;i<kNumFilters;++i) if(destinations&R::filterBit(i)) {
