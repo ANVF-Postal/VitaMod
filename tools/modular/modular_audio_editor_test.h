@@ -19,11 +19,17 @@ inline bool modularAudioEditorSelfTest() {
       return std::find(list.begin(),list.end(),Endpoint{id,key})!=list.end();
     };
     for(auto key:{"level","pitch","phase"}) {
-      if(!has(targets,b,key) || has(targets,a,key)) return false;
+      if(!has(targets,b,key) || has(targets,a,key)!=(std::string(key)=="phase")) return false;
       auto filter_targets=compiledPatchDestinations(g.state(),{f,"out"});
       if(!has(filter_targets,b,key) || has(filter_targets,a,key)) return false;
     }
     if(!has(targets,f,"cutoff")) return false;
+    Cable self{{a,"out"},{a,"phase"},.75f};
+    if(!g.connect(self) || g.connect(self) || g.connect({{a,"out"},{a,"pitch"},1.f}) ||
+       g.connect({{a,"out"},{a,"level"},1.f}) || g.connect({{f,"out"},{f,"in"},1.f})) return false;
+    AudioPlan feedback;
+    if(!compileAudioPlan(g.state(),feedback) || std::abs(feedback.selfPhaseDepth(0)-.75f)>.001f ||
+       feedback.dependencies()[0]!=0 || !g.disconnect(self)) return false;
     if(!g.connect({{a,"out"},{b,"phase"},.5f})) return false;
     if(has(compiledPatchDestinations(g.state(),{a,"out"}),b,"phase")) return false;
     auto control=g.add(controlSourceModule(0));
