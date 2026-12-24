@@ -79,7 +79,12 @@ class VoicePatchRouter : public SynthModule {
       } else if(slot>=R::kGenerators) {
         int filter=slot-R::kGenerators;
         auto cutoff=modulation(plan.cutoff,filter,0);
-        f->processPatchFilter(filter,num_samples,cutoff.buffer,cutoff.depth*R::kCutoffDepthSemitones);
+        PatchFilterSignals signals{};
+        for(int i=0;i<vita_mod::kFilterParams;++i) {
+          auto mod=modulation(plan.filter_params[i],filter,i+1);
+          signals[i]={mod.buffer,mod.depth};
+        }
+        f->processPatchFilter(filter,num_samples,cutoff.buffer,cutoff.depth*R::kCutoffDepthSemitones,signals);
       }
       f->routePatchSignal(plan.destinations(slot),signal(slot),num_samples);
     }
@@ -90,6 +95,6 @@ class VoicePatchRouter : public SynthModule {
   FiltersModule* filters_=nullptr;
   // Like Vital's existing output buffers, these are overwritten for each SIMD
   // voice batch, before use. No voice history is stored in scratch.
-  std::array<std::shared_ptr<Output>,3> scratch_;
+  std::array<std::shared_ptr<Output>,1+vita_mod::kFilterParams> scratch_;
 };
 }

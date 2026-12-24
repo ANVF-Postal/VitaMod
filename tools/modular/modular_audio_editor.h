@@ -14,7 +14,9 @@ inline Module audioModule(Kind kind, int index=0) {
       m.host_binding="sample"; m.name="SAMPLER"; m.rack="generators"; m.ports={{"out",PortKind::AudioOut}}; break;
     case Kind::Filter:
       m.host_binding="filter_"+std::to_string(index+1); m.name="FILTER "+std::to_string(index+1);
-      m.rack="filters"; m.ports={{"in",PortKind::AudioIn},{"out",PortKind::AudioOut},{"cutoff",PortKind::Parameter,true}}; break;
+      m.rack="filters"; m.ports={{"in",PortKind::AudioIn},{"out",PortKind::AudioOut},{"cutoff",PortKind::Parameter,true}};
+      for(int i=0;i<kFilterParams;++i) m.ports.push_back({filterParamKey(i),PortKind::Parameter,true});
+      break;
     case Kind::FxLane:
       m.name="FX 1"; m.rack="destinations"; m.scope=Scope::Global;
       m.ports={{"in",PortKind::AudioIn},{"out",PortKind::AudioOut}}; break;

@@ -39,7 +39,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     if(choice) {
       const auto& c=*choice;
       float r=jack->parameter_radius;
-      int size=jlimit(12,27,int(std::round(r*0.88f)));
+      int size=jlimit(24,40,int(std::round(getHeight()*0.043f)));
       if(jack->clip.getWidth()<size || jack->clip.getHeight()<size) return false;
       int right=jack->parameter_text.isEmpty()?int(std::round(jack->position.x+r*.78f)):jack->parameter_text.getRight()-2;
       int x=jlimit(jack->clip.getX(),jack->clip.getRight()-size,right);

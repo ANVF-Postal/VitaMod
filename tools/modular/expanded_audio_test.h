@@ -38,6 +38,14 @@ inline bool expandedAudioSelfTest() {
   if(sched.runs&((1u<<7)|(1u<<12)|1u|(1u<<9))) return false;
   sched=VoiceSchedule::build(deps,uint16_t(((1u<<R::kSources)-1)&~(1u<<7)));
   if(!(sched.runs&1u) || !(sched.runs&(1u<<9))) return false;
+  // All model-specific ports have independent banks and source dependencies.
+  for(int i=0;i<kFilterParams;++i)
+    if(!g.connect({{c,"out"},{f2,filterParamKey(i)},-.75f})) return false;
+  if(!compileAudioPlan(g.state(),plan)) return false;
+  for(int i=0;i<kFilterParams;++i)
+    if(R::modSource(plan.filter_params[i],0)!=2 ||
+       std::abs(R::modDepth(plan.filter_params[i],0)+.75f)>.001f) return false;
+  if(!(plan.dependencies()[9]&(1u<<2))) return false;
   AudioPlanExchange exchange;AudioPlan read;
   exchange.publish(plan);if(!exchange.tryRead(read)||!(plan==read)) return false;
   return true;

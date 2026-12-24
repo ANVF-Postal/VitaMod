@@ -6,6 +6,19 @@
 #include <cmath>
 
 namespace vita_mod {
+enum class FilterParam { Resonance, Drive, Blend, BlendTranspose, Keytrack, Mix, FormantX,
+                         FormantY, FormantTranspose, FormantResonance, FormantSpread, Count };
+constexpr int kFilterParams=int(FilterParam::Count);
+inline const char* filterParamKey(int n) {
+  static const char* keys[]={"resonance","drive","blend","blend_transpose","keytrack","mix",
+    "formant_x","formant_y","formant_transpose","formant_resonance","formant_spread"};
+  return keys[n];
+}
+inline int filterParamIndex(const std::string& key) {
+  for(int i=0;i<kFilterParams;++i) if(key==filterParamKey(i)) return i;
+  return -1;
+}
+
 // Bounded voice graph. Stable source IDs: 0..7 oscillators, 8 sampler,
 // 9..12 filters. All routes and modulation banks are published coherently.
 struct AudioPlan {
@@ -19,6 +32,7 @@ struct AudioPlan {
   using ModBank=std::array<uint64_t,2*kModInputs>;
   uint64_t generators=0,filters=0;
   ModBank amplitude{},pitch{},phase{},cutoff{};
+  std::array<ModBank,kFilterParams> filter_params{};
   static int modSource(const ModBank& words,int dest,int lane=0) {
     return int((words[lane*2+dest/4]>>((dest%4)*16))&15u)-1;
   }
@@ -50,7 +64,7 @@ struct AudioPlan {
   uint8_t destinations(int slot) const { return slot<kGenerators ? generator(slot):filter(slot-kGenerators); }
   int order(int step) const { return int((filters>>(kFilters*kMaskBits+step*2))&3); }
   bool operator==(const AudioPlan& b) const { return generators==b.generators && filters==b.filters &&
-    amplitude==b.amplitude && pitch==b.pitch && phase==b.phase && cutoff==b.cutoff; }
+    amplitude==b.amplitude && pitch==b.pitch && phase==b.phase && cutoff==b.cutoff && filter_params==b.filter_params; }
 
   static uint16_t modDependencies(const ModBank& bank,int dest) {
     uint16_t result=0;
@@ -68,6 +82,7 @@ struct AudioPlan {
     for(int i=0;i<kFilters;++i) {
       auto& d=deps[kGenerators+i];
       d=modDependencies(cutoff,i);
+      for(const auto& bank:filter_params) d|=modDependencies(bank,i);
       for(int s=0;s<kSources;++s)
         if(destinations(s)&filterBit(i)) d|=uint16_t(1u<<s);
     }
@@ -102,6 +117,7 @@ class AudioPlanExchange {
   std::atomic<uint64_t> sequence_{0},generators_{0},filters_{0};
   using AtomicBank=std::array<std::atomic<uint64_t>,2*AudioPlan::kModInputs>;
   AtomicBank amplitude_{},pitch_{},phase_{},cutoff_{};
+  std::array<AtomicBank,kFilterParams> filter_params_{};
   static void write(AtomicBank& to,const AudioPlan::ModBank& from) {
     for(size_t i=0;i<from.size();++i) to[i].store(from[i]);
   }
@@ -112,16 +128,19 @@ class AudioPlanExchange {
   AudioPlanExchange() {
     AudioPlan empty; write(amplitude_,empty.amplitude); write(pitch_,empty.pitch);
     write(phase_,empty.phase); write(cutoff_,empty.cutoff);
+    for(int i=0;i<kFilterParams;++i) write(filter_params_[i],empty.filter_params[i]);
   }
   void publish(const AudioPlan& plan) {
     sequence_.fetch_add(1); generators_.store(plan.generators); filters_.store(plan.filters);
     write(amplitude_,plan.amplitude); write(pitch_,plan.pitch); write(phase_,plan.phase); write(cutoff_,plan.cutoff);
+    for(int i=0;i<kFilterParams;++i) write(filter_params_[i],plan.filter_params[i]);
     sequence_.fetch_add(1);
   }
   bool tryRead(AudioPlan& plan) const {
     auto before=sequence_.load(); if(before&1u) return false;
     AudioPlan next; next.generators=generators_.load(); next.filters=filters_.load();
     read(amplitude_,next.amplitude); read(pitch_,next.pitch); read(phase_,next.phase); read(cutoff_,next.cutoff);
+    for(int i=0;i<kFilterParams;++i) read(filter_params_[i],next.filter_params[i]);
     if(before!=sequence_.load()) return false;
     plan=next; return true;
   }
@@ -133,7 +152,7 @@ static_assert(AudioPlan::kSources<15,"Source ID exceeds packed modulation slot")
 inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
   PatchGraph validated;
   if (!validated.load(state)) return false;
-  struct Binding { int source=-1; uint8_t destination=0; std::string input,output,amplitude,pitch,phase,cutoff; };
+  struct Binding { int source=-1; uint8_t destination=0; std::string input,output,amplitude,pitch,phase,cutoff; std::set<std::string> filter_params; };
   std::map<ModuleId,Binding> bindings;
   std::set<int> used_sources;
   std::set<uint8_t> used_destinations;
@@ -168,7 +187,10 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
           if(p.key=="pitch") b.pitch=p.key;
           if(p.key=="phase") b.phase=p.key;
         }
-        if(m.kind==Kind::Filter && p.key=="cutoff") b.cutoff=p.key;
+        if(m.kind==Kind::Filter) {
+          if(p.key=="cutoff") b.cutoff=p.key;
+          if(filterParamIndex(p.key)>=0) b.filter_params.insert(p.key);
+        }
       }
     }
     if((b.source>=0 || m.id==fx)!=!b.output.empty() || (b.destination!=0)!=!b.input.empty()) return false;
@@ -188,6 +210,7 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
     else if(!b.pitch.empty() && cable.to.port==b.pitch) modulation=&next.pitch;
     else if(!b.phase.empty() && cable.to.port==b.phase) modulation=&next.phase;
     else if(!b.cutoff.empty() && cable.to.port==b.cutoff) {modulation=&next.cutoff;dest-=AudioPlan::kGenerators;}
+    else if(b.filter_params.count(cable.to.port)) { modulation=&next.filter_params[filterParamIndex(cable.to.port)]; dest-=AudioPlan::kGenerators; }
     if(modulation) {
       if(a.source<0 || a.source>=AudioPlan::kSources || dest<0 || dest>=AudioPlan::kOscillators ||
          cable.from.port!=a.output || a.output.empty() ||
