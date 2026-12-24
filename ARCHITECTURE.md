@@ -15,7 +15,7 @@ The Windows build derives from the pinned Vital 1.0.6 snapshot. The preparation 
 
 Both warp amounts accept their own oscillator OUT. Wave uses the preceding internal post-level sample. Spectral uses the last post-level sample of the previous internal render block, masked on voice reset. Its audible response depends on the existing table refresh and crossfade. Dormant modes retain cables but skip runtime dependencies. A real FM/RM feedback cycle still mutes affected nodes until the cycle clears. Mode selectors remain unpatchable.
 
-## Phase 2 candidate (1.20.0)
+## Phase 2 candidate (1.20.1)
 
 [Voice capacity](tools/modular/voice_capacity.h) sets the prepared budget at 12 oscillators and six filters, plus the existing sampler. The rack can activate a subset. The processor pool, editor components and host parameter list still have a build-time ceiling. Check startup memory and CPU with the same patch and polyphony as v1.19.0.
 
@@ -24,17 +24,39 @@ Both warp amounts accept their own oscillator OUT. Wave uses the preceding inter
 - Each source has a destination mask. Each modulation target has four signed inputs. Voice dependencies use 32-bit masks. Changing the pool requires checking mask widths, host version ordering, layout and memory.
 - The editing side validates and compiles a plan before publishing it. Three preallocated buffers separate the serialized publisher and the audio reader. Intermediate edits can coalesce. The reader takes the newest snapshot at a processing boundary. The voice router still computes active dependencies during rendering because FM/RM and warp settings can change there.
 
+### Processor lifetime in patch mode
+
+The [instance exchange](tools/modular/instance_exchange.h) publishes the routing plan and its processor table together. The [integration code](tools/vitafork/instances.py) uses Vital’s ports, host controls and processing order. Each authored oscillator owns a DSP core per SIMD voice group. Each authored filter prepares all eight models per group so a model switch can happen during playback. The sampler and native control sources stay on the original path.
+
+An edit prepares new state synchronously on the caller that submits the graph. The UI performs this work during editing. There is no background build queue. The audio callback consumes a prepared table at a block boundary and uses a permanent voice group index, independent of note order. It does no reference counting for the exchange. The editor timer collects retired tables. With the editor closed, the next publish or engine teardown also reclaims them.
+
+| Event | Processor state |
+| --- | --- |
+| Cable edit, depth change or reorder | Reuse each matching module ID and binding |
+| Remove and re-add on the same binding | Start fresh, even when no audio block separates the edits |
+| Load a preset with overlapping IDs | Build fresh instances for the incoming graph |
+| Preparation failure | Keep the last published graph and DSP table |
+
+There are three table slots. A rapid sequence of different full graphs can temporarily retain a rendering generation, a pending generation and one under construction. Unchanged instances are shared. Native graph-free voices remain resident, so a large patch may consume more memory than v1.20.0. Closing the editor can defer reclamation. The current resource budget limits instance counts, without measuring available RAM or enforcing a CPU threshold.
+
+Run the portable [stress test](tools/tests/instance_stress.cpp) from the repository root with a C++17 compiler.
+
+```sh
+g++ -std=c++17 -O2 -pthread -Itools/modular tools/tests/instance_stress.cpp -o instance_stress
+./instance_stress
+```
+
 ### Phase 2 manual checks
 
 1. Open a copy of a v1.19.0 project with sampler routing and automation. Check the sampler position, filter order, sound and existing automation lanes.
 2. In patch mode add OSC 9 and Filter 5. Route OSC 9 through Filter 5 to OUT. Automate pitch and cutoff in the DAW. Move both modules with wiring preserved, save, reopen and verify both lanes still control the same targets.
 3. Add OSC 12 as a phase source and Filter 6 in series. Hold a chord during connection changes, removal and undo. Listen for clicks, stuck notes and unexpected feedback. Check standalone and VST3.
+4. Try a formant filter. Modulate X, switch to Comb, then load a different saved patch using the same binding. Check for old modulation and tails. Repeat with oversampling enabled.
+5. Compare memory after opening, filling and clearing the rack several times. Allow a render block and editor timer tick after clearing. Allocators can retain freed pages. Look for sustained growth across identical cycles.
 
 ## Remaining migration work
 
-Keep stable module IDs in the saved patch. Resolve them to compact runtime indices only when compiling the patch. Keep existing host parameter IDs and mappings stable across rack edits. Define how new instances bind to host parameters before exposing dynamic instances to a DAW.
-
-Prepare processors, schedules, scratch storage and per-voice history off the audio thread. Publish a complete plan at a safe boundary, retain the last valid plan on failure and reclaim retired resources off the callback. Specify the state to carry across edits. Test active notes during removal, replacement and undo.
+Decouple the number of authored modules from the fixed host binding list. Define how the DAW can automate additional instances and what happens when a binding is reused. Reduce duplicate legacy DSP storage. Measure preparation latency and peak memory at maximum polyphony before raising the budget. Check host state restoration on the audio thread separately from UI edits.
 
 Represent delayed dependencies separately from immediate ones. Never read a buffer currently being written as feedback. For wave warp, combine the delayed contribution with external inputs before bounding the amount. For spectral warp, specify the sampled history and update timing explicitly. Preserve knob positions and signed depths on algorithm changes. Keep the reset point mode-specific.
 
