@@ -6175,6 +6175,154 @@ replace(p,'          ok=ok&&unified_ok;','''
           std::cout<<"One-sample self phase feedback and state: "<<(self_ok?"passed":"failed")<<newLine;
           ok=ok&&self_ok;''')
 
+# Full-height glance panel, no empty tab or scrollbar artifacts.
+p="src/interface/editor_sections/modulation_interface.cpp"
+replace(p,'''  g.saveState();
+  g.reduceClipRegion(source_viewport_.getBounds());
+  for (auto* button : source_order_)''','''  auto source_panel=source_viewport_.getBounds();
+  g.setColour(findColour(Skin::kBody,true).darker(.35f));
+  g.fillRoundedRectangle(source_panel.toFloat(),findValue(Skin::kBodyRounding));
+  paintBorder(g,source_panel);
+  g.saveState();
+  g.reduceClipRegion(source_panel);
+  for (auto* button : source_order_)''')
+replace(p,'''  if(!source_order_.empty()) {
+    auto occupied=getLocalArea(&source_content_,Rectangle<int>(0,0,source_content_.getWidth(),
+        int(source_order_.size())*source_tab_height_)).getIntersection(source_viewport_.getBounds());
+    if(!occupied.isEmpty()) paintTabShadow(g,occupied);
+  }''','  // The glance panel has its own single recessed border, even with no rows.')
+# Expand the existing feedback core to the other two oscillator parameters.
+p="src/synthesis/producers/synth_oscillator.h"
+replace(p,'float self_cycles=0.f,const poly_float* feedback_level=nullptr,float feedback_level_depth=0.f) {',
+          'float self_cycles=0.f,const poly_float* feedback_level=nullptr,float feedback_level_depth=0.f,\n                              float self_pitch=0.f,float self_level=0.f) {')
+replace(p,'''        if(self_phase_cycles_==0.f || self_cycles==0.f) clearSelfFeedback();
+        self_phase_cycles_=self_cycles;''','''        bool was_active=selfFeedbackActive();
+        self_phase_cycles_=self_cycles; self_pitch_semitones_=self_pitch; self_level_depth_=self_level;
+        if(!was_active || !selfFeedbackActive()) clearSelfFeedback();''')
+replace(p,'      void clearSelfFeedback() { self_phase_history_=0.f; }','''      bool selfFeedbackActive() const {
+        return self_phase_cycles_!=0.f || self_pitch_semitones_!=0.f || self_level_depth_!=0.f;
+      }
+      void clearSelfFeedback() { self_phase_history_=0.f; }''')
+replace(p,'      float self_phase_cycles_=0.f,feedback_level_depth_=0.f;',
+          '      float self_phase_cycles_=0.f,self_pitch_semitones_=0.f,self_level_depth_=0.f,feedback_level_depth_=0.f;')
+p="src/synthesis/producers/synth_oscillator.cpp"
+replace(p,'if(self_phase_cycles_==0.f && patch_phase_ && patch_phase_amount_!=0.f)', 'if(!selfFeedbackActive() && patch_phase_ && patch_phase_amount_!=0.f)')
+replace(p,'if(patch_pitch_ && patch_pitch_amount_!=0.f)\n        midi', 'if(self_pitch_semitones_==0.f && patch_pitch_ && patch_pitch_amount_!=0.f)\n        midi')
+replace(p,'''    if(patch_pitch_ && patch_pitch_amount_!=0.f)
+      for(int i=0;i<num_samples-1;++i) buffer_phase_inc=utils::max(buffer_phase_inc,phase_inc_buffer_->buffer[i]);
+    buffer_phase_inc *= (1.0f / kPhaseMult);''','''    if((patch_pitch_ && patch_pitch_amount_!=0.f) || self_pitch_semitones_!=0.f)
+      for(int i=0;i<num_samples-1;++i) buffer_phase_inc=utils::max(buffer_phase_inc,phase_inc_buffer_->buffer[i]);
+    // With pitch feedback the summed modulation can reach +12 semitones.
+    // Choose a conservative wavetable band for that maximum, never a stale pitch.
+    if(self_pitch_semitones_!=0.f) buffer_phase_inc*=2.f;
+    buffer_phase_inc *= (1.0f / kPhaseMult);''')
+replace(p,'const bool feedback=self_phase_cycles_!=0.f;', 'const bool feedback=selfFeedbackActive();')
+replace(p,'''        poly_float external=patch_phase_?patch_phase_[n]*patch_phase_amount_:poly_float(0.f);
+        poly_float deviation=utils::clamp(external+self_phase_history_*self_phase_cycles_,-.5f,.5f);''','''        poly_float external=patch_phase_?(self_phase_cycles_!=0.f?patch_phase_[n]:
+            utils::clamp(patch_phase_[n],-1.f,1.f))*patch_phase_amount_:poly_float(0.f);
+        poly_float deviation=utils::clamp(external+self_phase_history_*self_phase_cycles_,-.5f,.5f);
+        if(self_pitch_semitones_!=0.f) {
+          poly_float pitch_external=patch_pitch_?patch_pitch_[n]*patch_pitch_amount_:poly_float(0.f);
+          poly_float semitones=utils::clamp(pitch_external+self_phase_history_*self_pitch_semitones_,-12.f,12.f);
+          poly_float inc=phase_inc_buffer_->buffer[n]*futils::midiOffsetToRatio(semitones);
+          phase_inc_buffer_->buffer[n]=utils::maskLoad(utils::swapVoices(inc),inc,active_voice_mask);
+        }''')
+replace(p,'''        output(kLevelled)->buffer[n]=levelled;
+        // The router applies the same ordinary level cable after this call.
+        // Include it in the jack history, not in the output twice.
+        if(feedback_level_)
+          levelled*=poly_float(1.f)+utils::clamp(feedback_level_[n],-1.f,1.f)*feedback_level_depth_;''','''        // All level inputs are summed before the bounded 0..2 gain. If
+        // self-level is active we own the final gain; otherwise the producer
+        // applies ordinary level after rendering, and history mirrors it.
+        if(self_level_depth_!=0.f) {
+          poly_float ext=feedback_level_?feedback_level_[n]*feedback_level_depth_:poly_float(0.f);
+          poly_float gain=poly_float(1.f)+utils::clamp(ext+self_phase_history_*self_level_depth_,-1.f,1.f);
+          levelled*=gain;
+          output(kLevelled)->buffer[n]=levelled;
+        } else {
+          output(kLevelled)->buffer[n]=levelled;
+          if(feedback_level_)
+            levelled*=poly_float(1.f)+utils::clamp(feedback_level_[n],-1.f,1.f)*feedback_level_depth_;
+        }''')
+p="src/synthesis/modules/dynamic_oscillator_processor.h"
+replace(p,'float self_cycles=0.f,const poly_float* feedback_level=nullptr,float feedback_level_depth=0.f) {',
+          'float self_cycles=0.f,const poly_float* feedback_level=nullptr,float feedback_level_depth=0.f,\n                              float self_pitch=0.f,float self_level=0.f) {')
+replace(p,'self_cycles,feedback_level,feedback_level_depth);','self_cycles,feedback_level,feedback_level_depth,self_pitch,self_level);')
+p="src/synthesis/modules/oscillator_module.h"
+replace(p,'float self_cycles=0.f,const poly_float* feedback_level=nullptr,float feedback_level_depth=0.f) {',
+          'float self_cycles=0.f,const poly_float* feedback_level=nullptr,float feedback_level_depth=0.f,\n                             float self_pitch=0.f,float self_level=0.f) {')
+replace(p,'self_cycles,feedback_level,feedback_level_depth);','self_cycles,feedback_level,feedback_level_depth,self_pitch,self_level);')
+p="src/synthesis/modules/producers_module.h"
+replace(p,'float depth,float self_cycles=0.f);','float depth,float self_cycles=0.f,float self_pitch=0.f,float self_level=0.f);')
+p="src/synthesis/modules/producers_module.cpp"
+replace(p,'float depth,float self_cycles) {','float depth,float self_cycles,float self_pitch,float self_level) {')
+replace(p,'module->setPatchModulation(pitch,semitones,phase,cycles,self_cycles,level,depth);','module->setPatchModulation(pitch,semitones,phase,cycles,self_cycles,level,depth,self_pitch,self_level);')
+replace(p,'    if(level) {\n      auto* signal=oscillators_[slot]', '    if(level && self_level==0.f) {\n      auto* signal=oscillators_[slot]')
+# Add new independent/combined native checks to the established feedback test.
+p="src/standalone/main.cpp"
+replace(p,'          ok=ok&&self_ok;','''
+          ok=ok&&self_ok;
+          synth.loadInitPreset();
+          controls["sample_on"]->set(0.f);
+          for(int i=1;i<=vital::kNumOscillators;++i) {
+            std::string prefix="osc_"+std::to_string(i);
+            controls[prefix+"_on"]->set(i==1?1.f:0.f);
+            controls[prefix+"_rack_present"]->set(i==1?1.f:0.f);
+            controls[prefix+"_random_phase"]->set(0.f);
+          }
+          controls["osc_1_level"]->set(1.f);
+          controls["osc_1_unison_voices"]->set(1.f);
+          controls["oversampling"]->set(0.f);
+          PatchGraph feedback_graph;
+          auto feedback_osc=feedback_graph.add(audioModule(Kind::Oscillator,0));
+          auto feedback_out=feedback_graph.add(audioModule(Kind::Master));
+          Cable fp{{feedback_osc,"out"},{feedback_osc,"pitch"},0.f};
+          Cable fl{{feedback_osc,"out"},{feedback_osc,"level"},0.f};
+          bool more_feedback=audioConnect(feedback_graph,feedback_osc,feedback_out)&&synth.setModularAudioGraph(feedback_graph.state());
+          double dry_motion=motion();
+          more_feedback=more_feedback&&feedback_graph.connect(fp)&&feedback_graph.connect(fl)&&synth.setModularAudioGraph(feedback_graph.state());
+          double zero_motion=motion();
+          more_feedback=more_feedback&&feedback_graph.setDepth(fp.from,fp.to,.85f)&&synth.setModularAudioGraph(feedback_graph.state());
+          double pitch_positive=motion();
+          more_feedback=more_feedback&&feedback_graph.setDepth(fp.from,fp.to,-.85f)&&synth.setModularAudioGraph(feedback_graph.state());
+          double pitch_negative=motion();
+          more_feedback=more_feedback&&feedback_graph.setDepth(fp.from,fp.to,0.f)&&feedback_graph.setDepth(fl.from,fl.to,.85f)&&synth.setModularAudioGraph(feedback_graph.state());
+          double level_positive=motion();
+          more_feedback=more_feedback&&feedback_graph.setDepth(fl.from,fl.to,-.85f)&&synth.setModularAudioGraph(feedback_graph.state());
+          double level_negative=motion();
+          more_feedback=more_feedback&&dry_motion>0&&zero_motion>0&&pitch_positive>0&&pitch_negative>0&&level_positive>0&&level_negative>0&&
+              std::abs(dry_motion-zero_motion)<dry_motion*.05&&
+              std::max(std::abs(pitch_positive-dry_motion),std::abs(pitch_negative-dry_motion))>dry_motion*.03&&
+              std::max(std::abs(level_positive-dry_motion),std::abs(level_negative-dry_motion))>dry_motion*.03;
+          more_feedback=more_feedback&&feedback_graph.setDepth(fp.from,fp.to,.8f)&&feedback_graph.connect({{feedback_osc,"out"},{feedback_osc,"phase"},.7f})&&
+              synth.setModularAudioGraph(feedback_graph.state());
+          auto expanded_macro=feedback_graph.add(controlSourceModule(0));
+          more_feedback=more_feedback&&feedback_graph.connect({{expanded_macro,"out"},{feedback_osc,"pitch"},.2f})&&
+              feedback_graph.connect({{expanded_macro,"out"},{feedback_osc,"level"},-.2f})&&synth.setModularAudioGraph(feedback_graph.state());
+          controls["macro_control_1"]->set(.4f);
+          auto more_state=synth.saveToJson();
+          more_feedback=more_feedback&&synth.loadFromJson(more_state)&&synth.getModularAudioGraph(saved_graph)&&
+              encodePatchGraph<json>(saved_graph)==more_state["vitamod_audio_graph"];
+          controls["osc_1_unison_voices"]->set(3.f);
+          controls["oversampling"]->set(1.f);
+          engine->allSoundsOff(); engine->noteOn(60,.7f,0,0); engine->noteOn(67,.6f,0,0);
+          float combined_peak=livePeak();
+          bool combined_finite=true;
+          for(int block=0;block<24;++block) {
+            engine->process(64);
+            for(int n=0;n<64;++n) for(int lane=0;lane<2;++lane)
+              combined_finite=combined_finite&&std::isfinite(engine->output(0)->buffer[n][lane]);
+          }
+          more_feedback=more_feedback&&combined_peak>.001f&&combined_finite&&feedback_graph.disconnect({fp.from,fp.to,.8f})&&feedback_graph.disconnect({fl.from,fl.to,-.85f})&&
+              feedback_graph.disconnect({{feedback_osc,"out"},{feedback_osc,"phase"},.7f})&&
+              synth.setModularAudioGraph(feedback_graph.state());
+          engine->allSoundsOff();
+          std::cout<<"Expanded self feedback dry/zero/pitch +/-/level +/-: "<<dry_motion<<", "<<zero_motion<<", "<<pitch_positive<<", "<<pitch_negative<<", "<<level_positive<<", "<<level_negative<<newLine;
+          std::cout<<"Combined self feedback peak: "<<combined_peak<<newLine;
+          std::cout<<"Expanded one-sample oscillator feedback: "<<(more_feedback?"passed":"failed")<<newLine;
+          ok=ok&&more_feedback;''')
+
+
 # Distinct preset feature version: older three-oscillator builds must reject
 # newer four-wavetable states rather than indexing beyond their old arrays.
 for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/JuceHeader.h",
@@ -6183,7 +6331,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.16.0").replace("0x10006", "0x11000").replace("1,0,6,0", "1,16,0,0"))
+    write(p, s.replace("1.0.6", "1.17.0").replace("0x10006", "0x11100").replace("1,0,6,0", "1,17,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

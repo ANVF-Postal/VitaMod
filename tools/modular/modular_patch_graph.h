@@ -87,13 +87,14 @@ class PatchGraph {
     if (!a || !b) return false;
     const Module* source = find(s, c.from.module);
     const Module* dest = find(s, c.to.module);
-    // Only the oscillator's explicit one-sample-delayed phase feedback port
-    // may reference itself. All other same-node and multi-node cycles fail.
+    // Only explicitly implemented one-sample oscillator feedback parameters
+    // may reference themselves. All other same-node and multi-node cycles fail.
     bool self=c.from.module==c.to.module;
-    bool delayed_phase=self && source->kind==Kind::Oscillator && source->scope==Scope::Voice &&
-        c.from.port=="out" && c.to.port=="phase" && a->kind==PortKind::AudioOut &&
+    bool delayed_feedback=self && source->kind==Kind::Oscillator && source->scope==Scope::Voice &&
+        c.from.port=="out" && (c.to.port=="phase" || c.to.port=="pitch" || c.to.port=="level") &&
+        a->kind==PortKind::AudioOut &&
         b->kind==PortKind::Parameter && b->audio_rate;
-    if(self && !delayed_phase) return false;
+    if(self && !delayed_feedback) return false;
     // A global audio source cannot be routed back into voice DSP.
     if (a->kind == PortKind::AudioOut && source->scope == Scope::Global && dest->scope == Scope::Voice)
       return false;
@@ -107,7 +108,7 @@ class PatchGraph {
     if (audio_route ? c.amount != 1.0f : !(c.amount >= -1.0f && c.amount <= 1.0f)) return false;
     for (const auto& edge : s.cables)
       if (edge.from == c.from && edge.to == c.to) return false;
-    if (!delayed_phase && reachable(s, c.to.module, c.from.module)) return false;
+    if (!delayed_feedback && reachable(s, c.to.module, c.from.module)) return false;
     s.cables.push_back(c);
     return true;
   }

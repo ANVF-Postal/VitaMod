@@ -50,16 +50,16 @@ class VoicePatchRouter : public SynthModule {
     // Single-cable paths preserve their exact previous math (including the
     // oscillator's conservative wavetable-bin choice); fan-in sums individual
     // signed, bounded contributions and clamps the normalized result.
-    auto modulation=[&](const R::ModBank& bank,int dest,int scratch,bool feedback_phase=false)->ModSignal {
+    auto modulation=[&](const R::ModBank& bank,int dest,int scratch,bool oscillator_bank=false)->ModSignal {
       const poly_float* samples[R::kModInputs]{};
       float depths[R::kModInputs]{};
       bool control_rate[R::kModInputs]{};
       int count=0;
       for(int i=0;i<R::kModInputs;++i) {
         int source_id=R::modSource(bank,dest,i);
-        // The self phase source is one-sample history within the oscillator,
+        // The oscillator self source is one-sample history within the oscillator,
         // never the current/previous block buffer managed by this router.
-        if(feedback_phase && source_id==dest) continue;
+        if(oscillator_bank && source_id==dest) continue;
         const Output* control=source_id>=R::kSources?input(source_id-R::kSources)->source:nullptr;
         const poly_float* source=control?control->buffer:signal(source_id);
         float depth=R::modDepth(bank,dest,i);
@@ -69,7 +69,7 @@ class VoicePatchRouter : public SynthModule {
         }
       }
       if(!count) return {nullptr,0.f};
-      if(feedback_phase && plan.selfPhaseDepth(dest)!=0.f) {
+      if(oscillator_bank && R::selfDepth(bank,dest)!=0.f) {
         auto* result=scratch_[scratch]->buffer;
         for(int n=0;n<num_samples;++n) {
           poly_float sum=0.f;
@@ -95,10 +95,11 @@ class VoicePatchRouter : public SynthModule {
     for(int step=0;step<schedule.count;++step) {
       int slot=schedule.order[step];
       if(slot<R::kOscillators) {
-        auto pitch=modulation(plan.pitch,slot,0),phase=modulation(plan.phase,slot,1,true);
-        auto level=modulation(plan.amplitude,slot,2);
+        auto pitch=modulation(plan.pitch,slot,0,true),phase=modulation(plan.phase,slot,1,true);
+        auto level=modulation(plan.amplitude,slot,2,true);
         p->processPatchOscillator(slot,num_samples,pitch.buffer,pitch.depth*R::kPitchDepthSemitones,
-          phase.buffer,phase.depth*R::kPhaseDepthCycles,level.buffer,level.depth,plan.selfPhaseDepth(slot)*R::kPhaseDepthCycles);
+          phase.buffer,phase.depth*R::kPhaseDepthCycles,level.buffer,level.depth,plan.selfPhaseDepth(slot)*R::kPhaseDepthCycles,
+          plan.selfPitchDepth(slot)*R::kPitchDepthSemitones,plan.selfLevelDepth(slot));
       } else if(slot>=R::kGenerators) {
         int filter=slot-R::kGenerators;
         auto cutoff=modulation(plan.cutoff,filter,0);

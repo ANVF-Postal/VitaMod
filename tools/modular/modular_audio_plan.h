@@ -51,10 +51,13 @@ struct AudioPlan {
     }
     return false;
   }
-  float selfPhaseDepth(int dest) const {
-    for(int i=0;i<kModInputs;++i) if(modSource(phase,dest,i)==dest) return modDepth(phase,dest,i);
+  static float selfDepth(const ModBank& bank,int dest) {
+    for(int i=0;i<kModInputs;++i) if(modSource(bank,dest,i)==dest) return modDepth(bank,dest,i);
     return 0.f;
   }
+  float selfPhaseDepth(int dest) const { return selfDepth(phase,dest); }
+  float selfPitchDepth(int dest) const { return selfDepth(pitch,dest); }
+  float selfLevelDepth(int dest) const { return selfDepth(amplitude,dest); }
   int pitchSource(int dest) const { return modSource(pitch,dest); }
   int phaseSource(int dest) const { return modSource(phase,dest); }
   float pitchDepth(int dest) const { return modDepth(pitch,dest); }
@@ -82,7 +85,7 @@ struct AudioPlan {
   std::array<uint16_t,kSources> dependencies() const {
     std::array<uint16_t,kSources> deps{};
     for(int i=0;i<kOscillators;++i)
-      deps[i]=modDependencies(amplitude,i)|modDependencies(pitch,i)|(modDependencies(phase,i)&~uint16_t(1u<<i));
+      deps[i]=(modDependencies(amplitude,i)|modDependencies(pitch,i)|modDependencies(phase,i))&~uint16_t(1u<<i);
     for(int i=0;i<kFilters;++i) {
       auto& d=deps[kGenerators+i];
       d=modDependencies(cutoff,i);
