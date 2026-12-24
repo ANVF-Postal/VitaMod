@@ -1,6 +1,6 @@
 # VitaMod development roadmap
 
-The current baseline is v1.18.3. This plan puts engine work ahead of new modules. See [architecture and preset conversion](ARCHITECTURE.md) for the current constraints and [build notes](docs/Vital-fork-first-build.md) for the implementation history and manual checks.
+The tested baseline on `main` is v1.19.0. Phase 2 is in progress on `phase/2-dynamic-engine`. This plan puts engine work ahead of new modules. See [architecture and preset conversion](ARCHITECTURE.md) for the current constraints and [build notes](docs/Vital-fork-first-build.md) for the implementation history and manual checks.
 
 ## Branches and releases
 
@@ -12,13 +12,15 @@ Keep `main` playable. Work on one integration branch per major phase, starting w
 - Record reproducible renders, control values, routing, asset loading and CPU use. Test the original loader before deciding which conversions need new code.
 - Deliver opening a local `.vital` as a converted copy in stages. Preserve the original and explain missing assets or unsupported features. Repeat these checks throughout the engine migration.
 
-## 1. Complete existing modulation
+## 1. Complete existing modulation (tested in v1.19.0)
 
 Enable self-feedback for the wave warp amount first. Handle spectral warp separately at its native update cadence. Keep both algorithm selectors outside the modulation graph. Audit amount ranges, inactive modes, mixed external and self inputs, and FM/RM conflicts.
 
 **Exit check** — test zero and signed depths, held-note algorithm changes, voice reuse, stereo unison, oversampling, disconnect and save/reload. Verify recovery after a cycle clears and compare performance to the baseline.
 
 ## 2. Remove fixed-slot assumptions
+
+The v1.20.0 candidate expands the prepared pool to 12 oscillators and six filters. [Engine notes and listening checks](ARCHITECTURE.md#phase-2-candidate-1200) describe the remaining limits. Check real DAW projects and older presets before promotion.
 
 Inventory dependencies on oscillator and filter counts across DSP, UI, automation and serialization. Separate instance identity from legacy parameter bindings. Replace packed routing limits incrementally, then implement off-thread preparation and safe plan replacement. Retain explicit resource budgets.
 

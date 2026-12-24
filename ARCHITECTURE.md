@@ -2,7 +2,7 @@
 
 [Roadmap](ROADMAP.md) · [Build and test notes](docs/Vital-fork-first-build.md)
 
-## Current engine at v1.18.3
+## Historical baseline at v1.18.3
 
 The Windows build derives from the pinned Vital 1.0.6 snapshot. The preparation script applies checked edits to a separate source tree. The earlier Graph Lab prototype has a different engine.
 
@@ -11,11 +11,26 @@ The Windows build derives from the pinned Vital 1.0.6 snapshot. The preparation 
 - [VoicePatchRouter](tools/modular/voice_patch_router.h) combines plan dependencies with native FM/RM dependencies. It schedules active processors per voice batch. Zero-depth inputs contribute no runtime dependency. Unresolved cycles and downstream dependents are silenced. Graph-free presets retain native routing.
 - Oscillator pitch, phase and level self-feedback use bounded previous-sample output per voice. The two warp amounts currently accept external modulation only. Wave processing can update per internal sample. Spectral processing follows the existing block and wavetable refresh path.
 
-## Phase 1 candidate (1.19.0)
+## Phase 1 baseline (1.19.0)
 
 Both warp amounts accept their own oscillator OUT. Wave uses the preceding internal post-level sample. Spectral uses the last post-level sample of the previous internal render block, masked on voice reset. Its audible response depends on the existing table refresh and crossfade. Dormant modes retain cables but skip runtime dependencies. A real FM/RM feedback cycle still mutes affected nodes until the cycle clears. Mode selectors remain unpatchable.
 
-## Proposed migration
+## Phase 2 candidate (1.20.0)
+
+[Voice capacity](tools/modular/voice_capacity.h) sets the prepared budget at 12 oscillators and six filters, plus the existing sampler. The rack can activate a subset. The processor pool, editor components and host parameter list still have a build-time ceiling. Check startup memory and CPU with the same patch and polyphony as v1.19.0.
+
+- Graph compilation resolves each saved module ID to its host binding. Reordering leaves the binding in place. New controls sort after the previous parameter list. A host automation lane follows its binding even if you later reuse the slot.
+- Rack order uses typed entries such as `o9`, `s` and `f5`. In earlier presets, `9` still identifies the sampler and `A` through `D` identify the first four filters. Save a separate copy when testing new patches.
+- Each source has a destination mask. Each modulation target has four signed inputs. Voice dependencies use 32-bit masks. Changing the pool requires checking mask widths, host version ordering, layout and memory.
+- The editing side validates and compiles a plan before publishing it. Three preallocated buffers separate the serialized publisher and the audio reader. Intermediate edits can coalesce. The reader takes the newest snapshot at a processing boundary. The voice router still computes active dependencies during rendering because FM/RM and warp settings can change there.
+
+### Phase 2 manual checks
+
+1. Open a copy of a v1.19.0 project with sampler routing and automation. Check the sampler position, filter order, sound and existing automation lanes.
+2. In patch mode add OSC 9 and Filter 5. Route OSC 9 through Filter 5 to OUT. Automate pitch and cutoff in the DAW. Move both modules with wiring preserved, save, reopen and verify both lanes still control the same targets.
+3. Add OSC 12 as a phase source and Filter 6 in series. Hold a chord during connection changes, removal and undo. Listen for clicks, stuck notes and unexpected feedback. Check standalone and VST3.
+
+## Remaining migration work
 
 Keep stable module IDs in the saved patch. Resolve them to compact runtime indices only when compiling the patch. Keep existing host parameter IDs and mappings stable across rack edits. Define how new instances bind to host parameters before exposing dynamic instances to a DAW.
 
