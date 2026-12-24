@@ -5134,7 +5134,7 @@ replace(p,"""    auto cutoff=editor->audioCutoffBounds();
       float radius=0.5f*std::min(bounds.getWidth(),bounds.getHeight());
       if(radius>0.f) add(id,true,bounds.getCentre(),filter_viewport_.getBounds(),gold,String(),radius,"cutoff",bounds);
     }""","""    for(const auto& param:editor->audioParameterBounds()) {
-      auto bounds=getLocalArea(editor,param.second).reduced(2);
+      auto bounds=getLocalArea(editor,param.second);
       float radius=0.5f*std::min(bounds.getWidth(),bounds.getHeight());
       bool linear=param.first=="cutoff" || param.first=="resonance" || param.first=="blend" ||
         param.first=="formant_x" || param.first=="formant_y" || param.first=="formant_transpose";
@@ -5300,7 +5300,7 @@ void SynthesisInterface::showTerminalEnvelope(int bus) {
   PopupItems options;
   for(int i=0;i<vital::kNumEnvelopes;++i) {
     if(i==0 || i==selected || controls.at("env_"+std::to_string(i+1)+"_rack_present")->value()>.5f)
-      options.addItem(i+1,"ENV "+String(i+1),i==selected);
+      options.addItem(i+1,"ENV "+std::to_string(i+1),i==selected);
   }
   auto* anchor=terminal_env_[bus].get();
   showPopupSelector(anchor,{0,anchor->getHeight()},options,[this,key](int choice) {
