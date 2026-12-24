@@ -46,6 +46,24 @@ inline bool expandedAudioSelfTest() {
     if(R::modSource(plan.filter_params[i],0)!=2 ||
        std::abs(R::modDepth(plan.filter_params[i],0)+.75f)>.001f) return false;
   if(!(plan.dependencies()[9]&(1u<<2))) return false;
+  // Typed control sources can feed the same signed banks but never an
+  // audio input. Large source IDs must survive packing without aliasing.
+  auto macro=g.add(controlSourceModule(7));
+  auto lfo=g.add(controlSourceModule(21));
+  auto wheel=g.add(controlSourceModule(35));
+  if(!macro || !lfo || !wheel || g.connect({{macro,"out"},{f,"in"},1.f}) ||
+      !g.connect({{macro,"out"},{b,"level"},-.75f}) ||
+      !g.connect({{lfo,"out"},{b,"level"},.25f}) ||
+      !g.connect({{wheel,"out"},{f,"cutoff"},.6f})) return false;
+  if(!compileAudioPlan(g.state(),plan) || R::modSource(plan.amplitude,0,0)!=R::kSources+7 ||
+      R::modSource(plan.amplitude,0,1)!=R::kSources+21 ||
+      R::modSource(plan.cutoff,3,1)!=R::kSources+35 ||
+      plan.control_mask!=((uint64_t(1)<<7)|(uint64_t(1)<<21)|(uint64_t(1)<<35))) return false;
+  if(plan.dependencies()[0]&(1u<<7)) {
+    // Oscillator 8 really is an existing phase source; control source 7
+    // must not contribute a distinct DSP dependency. Compare with phase bank.
+    if(plan.dependencies()[0]!=R::modDependencies(plan.phase,0)) return false;
+  }
   AudioPlanExchange exchange;AudioPlan read;
   exchange.publish(plan);if(!exchange.tryRead(read)||!(plan==read)) return false;
   return true;

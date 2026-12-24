@@ -35,7 +35,7 @@ bool decodePatchGraph(const Json& j, PatchGraph& target) {
       m.id=item.at("id").template get<ModuleId>();
       auto kind=item.at("kind").template get<int64_t>();
       auto scope=item.at("scope").template get<int64_t>();
-      if (kind<0 || kind>static_cast<int>(Kind::Random) || scope<0 || scope>static_cast<int>(Scope::Global)) return false;
+      if (kind<0 || kind>static_cast<int>(Kind::Control) || scope<0 || scope>static_cast<int>(Scope::Global)) return false;
       m.kind=static_cast<Kind>(kind); m.scope=static_cast<Scope>(scope);
       m.name=item.at("name").template get<std::string>();
       m.rack=item.at("rack").template get<std::string>();

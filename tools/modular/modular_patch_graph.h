@@ -13,7 +13,7 @@
 
 namespace vita_mod {
 using ModuleId = uint64_t;
-enum class Kind { Oscillator, Sampler, Filter, Effect, FxLane, Master, Macro, Envelope, Lfo, Random };
+enum class Kind { Oscillator, Sampler, Filter, Effect, FxLane, Master, Macro, Envelope, Lfo, Random, Control };
 enum class Scope { Voice, Global };
 enum class PortKind { AudioIn, AudioOut, ControlOut, Parameter };
 enum class ReorderPolicy { PreserveWiring, FollowSerialOrder };
@@ -106,7 +106,7 @@ class PatchGraph {
   }
   static bool validModule(const Module& m) {
     if (!m.id || m.name.empty() || m.rack.empty()) return false;
-    if (m.kind < Kind::Oscillator || m.kind > Kind::Random ||
+    if (m.kind < Kind::Oscillator || m.kind > Kind::Control ||
         m.scope < Scope::Voice || m.scope > Scope::Global) return false;
     std::set<std::string> keys;
     for (auto& p : m.ports) {

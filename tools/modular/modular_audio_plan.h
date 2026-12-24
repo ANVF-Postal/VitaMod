@@ -1,6 +1,6 @@
 // VitaMod contributors. GPL-3.0-or-later.
 #pragma once
-#include "modular_patch_graph.h"
+#include "control_source_catalog.h"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -23,27 +23,27 @@ inline int filterParamIndex(const std::string& key) {
 // 9..12 filters. All routes and modulation banks are published coherently.
 struct AudioPlan {
   static constexpr int kOscillators=8, kGenerators=9, kFilters=4, kSources=kGenerators+kFilters;
-  static constexpr int kMaskBits=kFilters+2, kModInputs=4;
+  static constexpr int kMaskBits=kFilters+2, kModInputs=4, kAllSources=kSources+kControlSources;
   static constexpr uint8_t filterBit(int slot) { return uint8_t(1u<<slot); }
   static constexpr uint8_t kFilter1=1, kFilter2=2, kEffects=1u<<kFilters, kMaster=1u<<(kFilters+1);
   static constexpr uint64_t kExplicit=uint64_t(1)<<63;
   static constexpr uint64_t kMask=(uint64_t(1)<<kMaskBits)-1;
   static constexpr float kPitchDepthSemitones=12.f, kPhaseDepthCycles=0.5f, kCutoffDepthSemitones=48.f;
-  using ModBank=std::array<uint64_t,2*kModInputs>;
-  uint64_t generators=0,filters=0;
+  using ModBank=std::array<uint64_t,4*kModInputs>;
+  uint64_t generators=0,filters=0,control_mask=0;
   ModBank amplitude{},pitch{},phase{},cutoff{};
   std::array<ModBank,kFilterParams> filter_params{};
   static int modSource(const ModBank& words,int dest,int lane=0) {
-    return int((words[lane*2+dest/4]>>((dest%4)*16))&15u)-1;
+    return int((words[lane*4+dest/2]>>((dest%2)*32))&63u)-1;
   }
   static float modDepth(const ModBank& words,int dest,int lane=0) {
     if(modSource(words,dest,lane)<0) return 0.f;
-    return (float((words[lane*2+dest/4]>>((dest%4)*16+4))&4095u)-2047.f)/2047.f;
+    return (float((words[lane*4+dest/2]>>((dest%2)*32+6))&4095u)-2047.f)/2047.f;
   }
   static void setMod(ModBank& words,int dest,int source,float depth,int lane=0) {
-    uint64_t slot=uint64_t(source+1)|(uint64_t(std::lround(depth*2047.f)+2047)<<4);
-    int shift=(dest%4)*16,word=lane*2+dest/4;
-    words[word]=(words[word]&~(uint64_t(65535)<<shift))|(slot<<shift);
+    uint64_t slot=uint64_t(source+1)|(uint64_t(std::lround(depth*2047.f)+2047)<<6);
+    int shift=(dest%2)*32,word=lane*4+dest/2;
+    words[word]=(words[word]&~(uint64_t(0xffffffffu)<<shift))|(slot<<shift);
   }
   static bool addMod(ModBank& words,int dest,int source,float depth) {
     for(int lane=0;lane<kModInputs;++lane) if(modSource(words,dest,lane)<0) {
@@ -63,14 +63,14 @@ struct AudioPlan {
   uint8_t filter(int slot) const { return uint8_t((filters>>(slot*kMaskBits))&kMask); }
   uint8_t destinations(int slot) const { return slot<kGenerators ? generator(slot):filter(slot-kGenerators); }
   int order(int step) const { return int((filters>>(kFilters*kMaskBits+step*2))&3); }
-  bool operator==(const AudioPlan& b) const { return generators==b.generators && filters==b.filters &&
+  bool operator==(const AudioPlan& b) const { return generators==b.generators && filters==b.filters && control_mask==b.control_mask &&
     amplitude==b.amplitude && pitch==b.pitch && phase==b.phase && cutoff==b.cutoff && filter_params==b.filter_params; }
 
   static uint16_t modDependencies(const ModBank& bank,int dest) {
     uint16_t result=0;
     for(int lane=0;lane<kModInputs;++lane) {
       int source=modSource(bank,dest,lane);
-      if(source>=0) result|=uint16_t(1u<<source);
+      if(source>=0 && source<kSources) result|=uint16_t(1u<<source);
     }
     return result;
   }
@@ -114,8 +114,8 @@ struct VoiceSchedule {
 
 // Seqlock on fixed atomic words, no waits or allocations on the audio thread.
 class AudioPlanExchange {
-  std::atomic<uint64_t> sequence_{0},generators_{0},filters_{0};
-  using AtomicBank=std::array<std::atomic<uint64_t>,2*AudioPlan::kModInputs>;
+  std::atomic<uint64_t> sequence_{0},generators_{0},filters_{0},control_mask_{0};
+  using AtomicBank=std::array<std::atomic<uint64_t>,4*AudioPlan::kModInputs>;
   AtomicBank amplitude_{},pitch_{},phase_{},cutoff_{};
   std::array<AtomicBank,kFilterParams> filter_params_{};
   static void write(AtomicBank& to,const AudioPlan::ModBank& from) {
@@ -131,14 +131,14 @@ class AudioPlanExchange {
     for(int i=0;i<kFilterParams;++i) write(filter_params_[i],empty.filter_params[i]);
   }
   void publish(const AudioPlan& plan) {
-    sequence_.fetch_add(1); generators_.store(plan.generators); filters_.store(plan.filters);
+    sequence_.fetch_add(1); generators_.store(plan.generators); filters_.store(plan.filters); control_mask_.store(plan.control_mask);
     write(amplitude_,plan.amplitude); write(pitch_,plan.pitch); write(phase_,plan.phase); write(cutoff_,plan.cutoff);
     for(int i=0;i<kFilterParams;++i) write(filter_params_[i],plan.filter_params[i]);
     sequence_.fetch_add(1);
   }
   bool tryRead(AudioPlan& plan) const {
     auto before=sequence_.load(); if(before&1u) return false;
-    AudioPlan next; next.generators=generators_.load(); next.filters=filters_.load();
+    AudioPlan next; next.generators=generators_.load(); next.filters=filters_.load(); next.control_mask=control_mask_.load();
     read(amplitude_,next.amplitude); read(pitch_,next.pitch); read(phase_,next.phase); read(cutoff_,next.cutoff);
     for(int i=0;i<kFilterParams;++i) read(filter_params_[i],next.filter_params[i]);
     if(before!=sequence_.load()) return false;
@@ -147,12 +147,12 @@ class AudioPlanExchange {
 };
 static_assert(ATOMIC_LLONG_LOCK_FREE==2,"Audio plan requires lock-free 64-bit atomics");
 static_assert(AudioPlan::kGenerators*AudioPlan::kMaskBits<63,"Generator plan exceeds word");
-static_assert(AudioPlan::kSources<15,"Source ID exceeds packed modulation slot");
+static_assert(AudioPlan::kAllSources<63,"Source ID exceeds packed modulation slot");
 
 inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
   PatchGraph validated;
   if (!validated.load(state)) return false;
-  struct Binding { int source=-1; uint8_t destination=0; std::string input,output,amplitude,pitch,phase,cutoff; std::set<std::string> filter_params; };
+  struct Binding { int source=-1; uint8_t destination=0; std::string input,output,amplitude,pitch,phase,cutoff; std::set<std::string> filter_params; bool control=false; };
   std::map<ModuleId,Binding> bindings;
   std::set<int> used_sources;
   std::set<uint8_t> used_destinations;
@@ -169,6 +169,8 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
         b.source=AudioPlan::kGenerators+i; b.destination=AudioPlan::filterBit(i);
       }
       if(b.source<0) return false;
+    } else if(isControlSourceModule(m)) {
+      b.source=AudioPlan::kSources+controlSourceIndex(m.host_binding); b.control=true;
     } else if(m.kind==Kind::Master && m.scope==Scope::Global && !master) {
       master=m.id; b.destination=AudioPlan::kMaster;
     } else if(m.kind==Kind::FxLane && m.scope==Scope::Global && !fx) {
@@ -178,7 +180,7 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
       if(p.kind==PortKind::AudioIn) {
         if(!b.input.empty()) return false;
         b.input=p.key;
-      } else if(p.kind==PortKind::AudioOut) {
+      } else if(p.kind==PortKind::AudioOut || (b.control && p.kind==PortKind::ControlOut)) {
         if(!b.output.empty()) return false;
         b.output=p.key;
       } else if(p.kind==PortKind::Parameter && p.audio_rate) {
@@ -212,11 +214,13 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
     else if(!b.cutoff.empty() && cable.to.port==b.cutoff) {modulation=&next.cutoff;dest-=AudioPlan::kGenerators;}
     else if(b.filter_params.count(cable.to.port)) { modulation=&next.filter_params[filterParamIndex(cable.to.port)]; dest-=AudioPlan::kGenerators; }
     if(modulation) {
-      if(a.source<0 || a.source>=AudioPlan::kSources || dest<0 || dest>=AudioPlan::kOscillators ||
+      if(a.source<0 || a.source>=AudioPlan::kAllSources || dest<0 || dest>=AudioPlan::kOscillators ||
          cable.from.port!=a.output || a.output.empty() ||
          !AudioPlan::addMod(*modulation,dest,a.source,cable.amount)) return false;
+      if(a.control) next.control_mask|=uint64_t(1)<<(a.source-AudioPlan::kSources);
       continue;
     }
+    if(a.control) return false;
     if(cable.from.port!=a.output || cable.to.port!=b.input || a.output.empty() || b.input.empty() || cable.amount!=1.f) return false;
     if(cable.from.module==fx) {
       if(cable.to.module!=master) return false;

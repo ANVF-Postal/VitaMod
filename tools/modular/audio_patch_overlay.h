@@ -45,7 +45,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       int x=jlimit(jack->clip.getX(),jack->clip.getRight()-size,right);
       int y=jlimit(jack->clip.getY(),jack->clip.getBottom()-size,int(std::round(jack->position.y-r*0.75f-size*0.5f)));
       target.cable=c; target.bounds={x,y,size,size};
-      auto* source=find(c.from); target.color=source?source->color:jack->color;
+      target.color=sourceColor(c.from,jack->color);
       return true;
     }
     return false;
@@ -58,6 +58,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
   }
   std::function<void(const vita_mod::Cable&)> onConnect;
   std::function<void(Point<int>,std::vector<vita_mod::Cable>)> onContext;
+  std::function<void(Point<int>,const vita_mod::Endpoint&)> onControlContext;
   std::function<void(Point<int>)> onDragScroll;
 
   AudioPatchOverlay() : OpenGlImageComponent("Audio patch cables") {
@@ -84,8 +85,10 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     if(dragging_) return true;
     auto* jack=jackAt(Point<float>(float(x),float(y)));
     if(jack && !jack->parameter_radius) return true;
-    if(jack && ModifierKeys::getCurrentModifiersRealtime().isRightButtonDown())
+    if(jack && ModifierKeys::getCurrentModifiersRealtime().isRightButtonDown()) {
+      if(jack->parameter_radius>0.f && ModifierKeys::getCurrentModifiersRealtime().isShiftDown()) return true;
       for(const auto& c:graph_.cables) if(c.to==jack->endpoint) return true;
+    }
     // The transparent overlay must not obstruct underlying knobs. Cables are
     // context-selectable only with right click; the jack opens the same menu.
     if(ModifierKeys::getCurrentModifiersRealtime().isRightButtonDown())
@@ -102,13 +105,16 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       if(j.parameter_radius>0.f) {
         if(!connected && !valid) continue;
         Colour color=j.color;
-        for(const auto& c:graph_.cables) if(c.to==j.endpoint)
-          if(auto* source=find(c.from)) color=source->color;
+        for(const auto& c:graph_.cables) if(c.to==j.endpoint) color=sourceColor(c.from,color);
         float radius=j.parameter_radius;
-        g.setColour(color.withAlpha(valid?1.f:0.75f));
+        g.saveState(); g.reduceClipRegion(j.clip);
+        if(j.endpoint.module!=lifted_id_) g.excludeClipRegion(lifted_);
+        bool hot=dragging_ && jackAt(pointer_)==&j;
+        g.setColour(color.withAlpha(hot?1.f:valid?.62f:.75f));
         if(j.parameter_text.isEmpty())
-          g.drawEllipse(Rectangle<float>(j.position.x-radius,j.position.y-radius,2*radius,2*radius),2.f);
-        else g.drawRoundedRectangle(j.parameter_text.toFloat(),3.f,2.f);
+          g.drawEllipse(Rectangle<float>(j.position.x-radius,j.position.y-radius,2*radius,2*radius),hot?1.75f:1.25f);
+        else g.drawRoundedRectangle(j.parameter_text.toFloat(),std::min(3.f,radius),hot?1.75f:1.25f);
+        g.restoreState();
         continue;
       }
       float r=valid||selected?7.f:5.5f;
@@ -176,6 +182,10 @@ class AudioPatchOverlay : public OpenGlImageComponent {
   void mouseDown(const MouseEvent& e) override {
     auto* jack=jackAt(e.position);
     if(e.mods.isPopupMenu()) {
+      if(jack && jack->parameter_radius>0.f && e.mods.isShiftDown()) {
+        if(onControlContext) onControlContext(e.getPosition(),jack->endpoint);
+        return;
+      }
       std::vector<vita_mod::Cable> matches;
       if(jack) {
         for(const auto& c:graph_.cables) if(c.from==jack->endpoint || c.to==jack->endpoint) matches.push_back(c);
@@ -247,8 +257,14 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     for(const auto& j:jacks_) if(j.endpoint==endpoint) return &j;
     return nullptr;
   }
+  Colour sourceColor(const vita_mod::Endpoint& endpoint,Colour fallback) const {
+    if(auto* jack=find(endpoint)) return jack->color;
+    for(const auto& m:graph_.modules) if(m.id==endpoint.module && vita_mod::isControlSourceModule(m))
+      return Colour(0xff56d7c7);
+    return fallback;
+  }
   const Jack* jackAt(Point<float> point) const {
-    for(const auto& j:jacks_) if(j.visible && !j.occluded && (j.parameter_text.isEmpty()?j.position.getDistanceFrom(point)<=std::max(10.f,j.parameter_radius):j.parameter_text.contains(point.roundToInt()))) return &j;
+    for(const auto& j:jacks_) if(j.visible && !j.occluded && (j.parameter_text.isEmpty()?j.position.getDistanceFrom(point)<=std::max(10.f,j.parameter_radius):j.parameter_text.expanded(3).contains(point.roundToInt()))) return &j;
     return nullptr;
   }
   bool isAllowed(const vita_mod::Endpoint& e) const {

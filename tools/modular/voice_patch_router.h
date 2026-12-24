@@ -8,7 +8,7 @@ namespace vital {
 // ownership. This parent schedules their voice-local DSP in patch mode only.
 class VoicePatchRouter : public SynthModule {
  public:
-  explicit VoicePatchRouter(const vita_mod::AudioPlan* plan) : SynthModule(0,1),routing_(plan) {
+  explicit VoicePatchRouter(const vita_mod::AudioPlan* plan) : SynthModule(vita_mod::kControlSources,1),routing_(plan) {
     for(auto& buffer:scratch_) buffer=std::make_shared<Output>();
   }
   Processor* clone() const override { return new VoicePatchRouter(*this); }
@@ -53,18 +53,29 @@ class VoicePatchRouter : public SynthModule {
     auto modulation=[&](const R::ModBank& bank,int dest,int scratch)->ModSignal {
       const poly_float* samples[R::kModInputs]{};
       float depths[R::kModInputs]{};
+      bool control_rate[R::kModInputs]{};
       int count=0;
       for(int i=0;i<R::kModInputs;++i) {
-        auto* source=signal(R::modSource(bank,dest,i));
+        int source_id=R::modSource(bank,dest,i);
+        const Output* control=source_id>=R::kSources?input(source_id-R::kSources)->source:nullptr;
+        const poly_float* source=control?control->buffer:signal(source_id);
         float depth=R::modDepth(bank,dest,i);
-        if(source && depth!=0.f) { samples[count]=source; depths[count++]=depth; }
+        if(source && depth!=0.f) {
+          samples[count]=source; depths[count]=depth;
+          control_rate[count]=control && (control->isControlRate() || (control->owner && control->owner->isControlRate())); ++count;
+        }
       }
       if(!count) return {nullptr,0.f};
-      if(count==1) return {samples[0],depths[0]};
+      if(count==1 && !control_rate[0]) return {samples[0],depths[0]};
+      if(count==1) {
+        auto* result=scratch_[scratch]->buffer;
+        for(int n=0;n<num_samples;++n) result[n]=samples[0][0];
+        return {result,depths[0]};
+      }
       auto* result=scratch_[scratch]->buffer;
       for(int n=0;n<num_samples;++n) {
         poly_float sum=0.f;
-        for(int i=0;i<count;++i) sum+=utils::clamp(samples[i][n],-1.f,1.f)*depths[i];
+        for(int i=0;i<count;++i) sum+=utils::clamp(samples[i][control_rate[i]?0:n],-1.f,1.f)*depths[i];
         result[n]=utils::clamp(sum,-1.f,1.f);
       }
       return {result,1.f};
