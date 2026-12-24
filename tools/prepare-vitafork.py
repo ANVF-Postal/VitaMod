@@ -5611,6 +5611,28 @@ replace(p,"          ok=ok&&model_ok;","""          ok=ok&&model_ok;
           std::cout<<"Unified native control source graph: "<<(unified_ok?"passed":"failed")<<newLine;
           ok=ok&&unified_ok;""")
 
+# Measure several settled cycles instead of a single phase-dependent block.
+p="src/standalone/main.cpp"
+replace(p,"if (block == 63) peak = std::max(peak, std::abs(sample));",
+          "if (block >= 56) peak = std::max(peak, std::abs(sample));")
+replace(p,'              synth.hasModularControlSource("macro_control_8")&&synth.removeModularControlSource("lfo_1")&&',
+"""              synth.hasModularControlSource("macro_control_8")&&synth.connectModulation("lfo_1","osc_1_pan")&&
+              synth.removeModularControlSource("lfo_1")&&""")
+replace(p,'          std::cout<<"Unified macro open/closed/reopened: "',"""          engine->allSoundsOff(); engine->noteOn(60,.7f,0,0);
+          unified_ok=unified_ok&&livePeak()>=0.f&&synth.isSourceConnected("lfo_1")&&synth.isModSourceEnabled("lfo_1");
+          engine->allSoundsOff();
+          std::cout<<"Unified macro open/closed/reopened: " """.rstrip())
+# Avoid redundant enable writes and do not let the GUI preview stop a live graph source.
+p="src/common/synth_base.cpp"
+replace(p,'  else if (!isSourceConnected(source))','  else if (!isSourceConnected(source) && !hasModularControlSource(source))')
+p="src/synthesis/modules/synth_voice_handler.cpp"
+replace(p,"      if(mask&bit) source->owner->enable(true);","      if(mask&bit) { if(!source->owner->enabled()) source->owner->enable(true); }")
+
+p="src/standalone/main.cpp"
+replace(p,"          using SynthBase::loadFromJson;","          using SynthBase::loadFromJson;\n          using SynthBase::processModulationChanges;")
+replace(p,"          engine->allSoundsOff(); engine->noteOn(60,.7f,0,0);\n          unified_ok=unified_ok&&livePeak()>=0.f",
+          "          synth.processModulationChanges();\n          engine->allSoundsOff(); engine->noteOn(60,.7f,0,0);\n          unified_ok=unified_ok&&livePeak()>=0.f")
+
 # Distinct preset feature version: older three-oscillator builds must reject
 # newer four-wavetable states rather than indexing beyond their old arrays.
 for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/JuceHeader.h",
