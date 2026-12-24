@@ -2102,7 +2102,8 @@ replace(p, """  int action_x = 0;
 # Modular authoring model: shared, independent of the real-time audio thread.
 # The graph is not yet the DSP routing authority; native tests cover its contract.
 for filename in ("modular_patch_graph.h", "modular_patch_graph_test.h", "modular_patch_codec.h",
-                 "modular_audio_plan.h", "modular_audio_plan_test.h", "modular_audio_editor.h", "modular_audio_editor_test.h", "amplitude_test.h", "cable_geometry.h", "pitch_phase_test.h"):
+                 "modular_audio_plan.h", "modular_audio_plan_test.h", "modular_audio_editor.h", "modular_audio_editor_test.h", "amplitude_test.h", "cable_geometry.h", "pitch_phase_test.h",
+                 "voice_utilities.h", "voice_utilities_test.h"):
     write("src/synthesis/modules/" + filename,
           (Path(__file__).resolve().parent / "modular" / filename).read_text(encoding="utf-8"))
 
@@ -2800,7 +2801,7 @@ void OscillatorSection::setCableRoutingMode(bool enabled) {''')
 # Native engine smoke test, called by Windows CI. No GUI or audio device
 # required; render actual notes, verify removed slots mute and state restores.
 p = "src/standalone/main.cpp"
-replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "modular_patch_graph_test.h"\n#include "modular_patch_codec.h"\n#include "modular_audio_plan_test.h"\n#include "modular_audio_editor_test.h"\n#include "amplitude_test.h"\n#include "pitch_phase_test.h"\n#include "cable_geometry.h"\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
+replace(p, '#include "tuning.h"', '#include "tuning.h"\n#include <cmath>\n#include "modular_patch_graph_test.h"\n#include "modular_patch_codec.h"\n#include "modular_audio_plan_test.h"\n#include "modular_audio_editor_test.h"\n#include "amplitude_test.h"\n#include "pitch_phase_test.h"\n#include "voice_utilities_test.h"\n#include "cable_geometry.h"\n#include "oscillator_execution_plan_test.h"\n#include "synth_oscillator.h"\n#include "sound_engine.h"')
 replace(p, '      else if (command.contains(" --help ") || command.contains(" -h ")) {',
         '''      else if (command.contains(" --rack-test ")) {
         struct RackTestSynth : HeadlessSynth {
@@ -2813,6 +2814,8 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
         bool graph_ok = vita_mod::modularPatchGraphSelfTest();
         bool codec_ok = vita_mod::modularPatchCodecSelfTest<json>();
         bool audio_plan_ok = vita_mod::modularAudioPlanSelfTest();
+        bool utilities_ok = vita_mod::voiceUtilitiesSelfTest();
+        std::cout << "One-sample delay and signed mix: " << (utilities_ok ? "passed" : "failed") << newLine;
         bool audio_editor_ok = vita_mod::modularAudioEditorSelfTest();
         bool view_ok = vita_mod::cableGeometrySelfTest();
         bool am_plan_ok = vita_mod::amplitudeSelfTest();
@@ -3280,7 +3283,7 @@ replace(p, '      else if (command.contains(" --help ") || command.contains(" -h
           std::cout << "Audio-rate pitch and phase DSP and state: " << (pm_ok ? "passed" : "failed") << newLine;
           ok=ok && pm_ok;
         }
-        ok = ok && planner_ok && graph_ok && codec_ok && audio_plan_ok && audio_editor_ok && view_ok && am_plan_ok && pitch_phase_ok;
+        ok = ok && planner_ok && graph_ok && codec_ok && audio_plan_ok && audio_editor_ok && utilities_ok && view_ok && am_plan_ok && pitch_phase_ok;
         std::cout << (ok ? "VitaMod rack self-test passed" : "VitaMod rack self-test failed") << newLine;
         setApplicationReturnValue(ok ? 0 : 1);
         quit();
@@ -6327,7 +6330,7 @@ replace(p,'          ok=ok&&self_ok;','''
 p="src/interface/editor_sections/modulation_interface.cpp"
 replace(p,'''  g.setColour(findColour(Skin::kBody,true).darker(.35f));
   g.fillRoundedRectangle(source_panel.toFloat(),findValue(Skin::kBodyRounding));
-  paintBorder(g,source_panel);''','''  g.setColour(findColour(Skin::kLightenScreen,true));
+  paintBorder(g,source_panel);''','''  g.setColour(Colours::black.withAlpha(.7f));
   g.drawRoundedRectangle(source_panel.toFloat().reduced(.5f),findValue(Skin::kBodyRounding),1.f);''')
 # New destinations are rotary rings, not their full labels/hit rectangles.
 p="src/interface/editor_sections/oscillator_section.h"
@@ -6461,8 +6464,22 @@ replace(p,'          ok=ok&&more_feedback;','''
           engine->allSoundsOff(); engine->noteOn(60,.7f,0,0); engine->noteOn(67,.6f,0,0);
           float warped_peak=livePeak();
           bool warped_finite=true;
+          // Change algorithms on sustained voices without resubmitting the graph.
+          // Both amounts stay normalized, even when their neutral points change.
+          const float wave_base=controls["osc_1_distortion_amount"]->value();
+          const float spectral_base=controls["osc_1_spectral_morph_amount"]->value();
           for(int block=0;block<24;++block) {
+            if(block==6 || block==16) {
+              bool alternate=block==6;
+              controls["osc_1_distortion_type"]->set(float(alternate?vital::SynthOscillator::kQuantize:vital::SynthOscillator::kBend));
+              controls["osc_1_spectral_morph_type"]->set(float(alternate?vital::SynthOscillator::kVocode:vital::SynthOscillator::kLowPass));
+            }
             engine->process(64);
+            if(block==12 || block==23)
+              warp_ok=warp_ok && controls["osc_1_distortion_amount"]->value()==wave_base &&
+                  controls["osc_1_spectral_morph_amount"]->value()==spectral_base &&
+                  synth.getModularAudioGraph(saved_graph) &&
+                  encodePatchGraph<json>(saved_graph)==warp_state["vitamod_audio_graph"];
             for(int n=0;n<64;++n) for(int lane=0;lane<2;++lane)
               warped_finite=warped_finite&&std::isfinite(engine->output(0)->buffer[n][lane]);
           }
@@ -6481,7 +6498,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.18.0").replace("0x10006", "0x11200").replace("1,0,6,0", "1,18,0,0"))
+    write(p, s.replace("1.0.6", "1.18.1").replace("0x10006", "0x11201").replace("1,0,6,0", "1,18,1,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

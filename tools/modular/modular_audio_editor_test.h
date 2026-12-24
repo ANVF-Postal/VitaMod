@@ -28,6 +28,8 @@ inline bool modularAudioEditorSelfTest() {
       if(!has(targets,b,key) || has(targets,a,key) ||
           has(compiledPatchDestinations(g.state(),{f,"out"}),a,key)) return false;
     }
+    for(auto key:{"distortion_type","spectral_morph_type"})
+      if(has(targets,b,key) || g.connect({{a,"out"},{b,key},.5f})) return false;
     Cable wave{{a,"out"},{b,"wave_warp"},.75f},spectral{{a,"out"},{b,"spectral_warp"},-.5f};
     AudioPlan warp_plan;
     if(!g.connect(wave)||!g.connect(spectral)||!compileAudioPlan(g.state(),warp_plan)||
