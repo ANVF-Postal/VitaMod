@@ -151,7 +151,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       const vita_mod::Cable* connected=nullptr;
       for(const auto& c:graph_.cables) if(c.to==j.endpoint) { connected=&c; break; }
       if(!valid && !connected) continue;
-      Colour color=valid?sourceColor(source_,j.color):sourceColor(connected->from,j.color);
+      Colour color=valid?j.color:sourceColor(connected->from,j.color);
       color=color.interpolatedWith(Colours::white,0.14f).withAlpha(1.f);
       float radius=j.parameter_radius;
       bool hot=hot_target==&j;

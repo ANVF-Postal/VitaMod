@@ -1,0 +1,29 @@
+// VitaMod contributors. GPL-3.0-or-later.
+#pragma once
+#include "voice_rack_layout.h"
+namespace vita_mod {
+inline bool voiceRackTest() {
+  const int g=9,f=4,w=800,gap=8;
+  auto order=decodeVoiceRack("","938124567","3142",g,f);
+  if(encodeVoiceRack(order)!="938124567CADB") return false;
+  if(decodeVoiceRack("A19B2C3D45678","","",g,f)!=std::vector<int>({9,0,8,10,1,11,2,12,3,4,5,6,7})) return false;
+  auto bad=decodeVoiceRack("ZZ11AB?","938124567","3142",g,f);
+  if(bad.size()!=13 || bad[0]!=0 || bad[1]!=9 || bad[2]!=10) return false;
+  std::vector<int> heights(13,0); heights[0]=180; heights[1]=180; heights[8]=85;
+  for(int i=9;i<13;++i) heights[i]=250;
+  std::vector<int> visible={0,9,1,10,11,8};
+  auto layout=layoutVoiceRack(visible,heights,g,w,gap);
+  if(layout.cards[0].w!=800 || layout.cards[9].w!=396 || layout.cards[10].x!=0 ||
+     layout.cards[11].x!=404 || layout.cards[1].y!=446 || layout.vacancies.size()!=1 ||
+     layout.vacancies[0].after!=9 || layout.vacancies[0].rect.x!=404) return false;
+  insertVoiceRackAfter(visible,12,9);
+  layout=layoutVoiceRack(visible,heights,g,w,gap);
+  if(layout.cards[12].x!=404 || layout.cards[12].y!=layout.cards[9].y || !layout.vacancies.empty()) return false;
+  if(!moveVoiceRackAt(visible,heights,g,w,gap,12,0,layout.cards[9].y) || visible[1]!=12) return false;
+  if(!moveVoiceRackAt(visible,heights,g,w,gap,1,0,0) || visible.front()!=1) return false;
+  auto merged=mergeVoiceRackOrder(order,visible);
+  if(merged.size()!=order.size()) return false;
+  std::vector<int> projected; for(int id:merged) if(std::find(visible.begin(),visible.end(),id)!=visible.end()) projected.push_back(id);
+  return projected==visible && decodeVoiceRack(encodeVoiceRack(merged),"","",g,f)==merged;
+}
+}
