@@ -1,12 +1,15 @@
 // VitaMod contributors. GPL-3.0-or-later.
 // Runs in the standalone rack test with two deterministic oscillators.
 {
+  const auto dry_state=synth.saveToJson();
   using Osc=vital::SynthOscillator;
   Cable own_wave{{warp_carrier,"out"},{warp_carrier,"wave_warp"},0.f};
   Cable own_spectral{{warp_carrier,"out"},{warp_carrier,"spectral_warp"},0.f};
   auto publish=[&]() { return synth.setModularAudioGraph(warp_graph.state()); };
-  auto change=[&](const Cable& cable,float depth) {
-    return warp_graph.setDepth(cable.from,cable.to,depth) && publish();
+  auto change=[&](Cable& cable,float depth) {
+    if(!warp_graph.setDepth(cable.from,cable.to,depth)) return false;
+    cable.amount=depth; // disconnect compares the complete cable, including depth
+    return publish();
   };
   auto measure=[&](const char* name) {
     auto start=juce::Time::getMillisecondCounterHiRes();
@@ -51,9 +54,11 @@
   controls["osc_2_distortion_type"]->set(float(Osc::kNone));
   controls["osc_1_distortion_type"]->set(float(Osc::kBend));
   passed=change(own_wave,.55f)&&change(wave_patch,-.4f)&&change(spectral_patch,.35f)&&passed;
+  std::cout<<"Self warp mixed sources "<<passed<<newLine;
   auto saved=synth.saveToJson();
   passed=synth.loadFromJson(saved)&&synth.getModularAudioGraph(saved_graph)&&
       encodePatchGraph<json>(saved_graph)==saved["vitamod_audio_graph"]&&passed;
+  std::cout<<"Self warp persistence "<<passed<<newLine;
   controls["osc_1_unison_voices"]->set(3.f);
   controls["oversampling"]->set(1.f);
   engine->noteOn(60,.7f,0,0); engine->noteOn(67,.6f,0,0);
@@ -62,6 +67,7 @@
     controls["osc_1_distortion_type"]->set(float(bipolar?Osc::kSqueeze:Osc::kQuantize));
     controls["osc_1_spectral_morph_type"]->set(float(bipolar?Osc::kVocode:Osc::kLowPass));
     float peak=livePeak();
+    std::cout<<"Self warp held step "<<step<<" peak "<<peak<<newLine;
     passed=peak>.001f && passed;
     for(int n=0;n<64;++n) for(int lane=0;lane<2;++lane)
       passed=std::isfinite(engine->output(0)->buffer[n][lane])&&passed;
@@ -74,9 +80,9 @@
       warp_graph.disconnect(wave_patch)&&warp_graph.disconnect(spectral_patch)&&publish()&&passed;
   passed=livePeak()>.001f && passed;
   engine->allSoundsOff();
-  controls["osc_1_unison_voices"]->set(1.f);
-  controls["oversampling"]->set(0.f);
-  controls["osc_1_distortion_type"]->set(float(Osc::kBend));
+  wave_patch.amount=0.f;
+  spectral_patch.amount=0.f;
+  passed=synth.loadFromJson(dry_state)&&passed;
   std::cout<<"Self warp and FM/RM recovery "<<(passed?"passed":"failed")<<newLine;
   warp_ok=warp_ok&&passed;
 }
