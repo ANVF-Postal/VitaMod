@@ -71,7 +71,10 @@ class AudioPatchOverlay : public OpenGlImageComponent {
   void update(vita_mod::GraphState graph, std::vector<Jack> jacks, Rectangle<int> destination_panel, Rectangle<int> lifted={}, vita_mod::ModuleId lifted_id=0) {
     graph_=std::move(graph); jacks_=std::move(jacks); destination_panel_=destination_panel;
     lifted_=lifted; lifted_id_=lifted_id;
-    if(dragging_ && !find(source_)) cancelDrag();
+    if(dragging_) {
+      if(!find(source_)) cancelDrag();
+      else allowed_=vita_mod::compiledPatchDestinations(graph_,source_);
+    }
     redrawImage(true);
   }
   void setCableOpacity(float opacity) { opacity_=jlimit(0.05f,1.f,opacity); saveViewSettings(); redrawImage(true); }
@@ -102,27 +105,14 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       bool selected=dragging_ && source_==j.endpoint;
       bool connected=false;
       for(auto& c:graph_.cables) if(c.from==j.endpoint || c.to==j.endpoint) {connected=true;break;}
-      if(j.parameter_radius>0.f) {
-        if(!connected && !valid) continue;
-        Colour color=j.color;
-        for(const auto& c:graph_.cables) if(c.to==j.endpoint) color=sourceColor(c.from,color);
-        float radius=j.parameter_radius;
-        g.saveState(); g.reduceClipRegion(j.clip);
-        if(j.endpoint.module!=lifted_id_) g.excludeClipRegion(lifted_);
-        bool hot=dragging_ && jackAt(pointer_)==&j;
-        g.setColour(color.withAlpha(hot?1.f:valid?.62f:.75f));
-        if(j.parameter_text.isEmpty())
-          g.drawEllipse(Rectangle<float>(j.position.x-radius,j.position.y-radius,2*radius,2*radius),hot?1.75f:1.25f);
-        else g.drawRoundedRectangle(j.parameter_text.toFloat(),std::min(3.f,radius),hot?1.75f:1.25f);
-        g.restoreState();
-        continue;
-      }
+      // Parameter targets are painted in their own high-contrast pass.
+      if(j.parameter_radius>0.f) continue;
       float r=valid||selected?7.f:5.5f;
       // Recessed socket with a rounded hood flush to the module edge.
       // Filter sockets face sideways; oscillator/sampler sockets face down.
       g.saveState();
       g.reduceClipRegion(j.clip);
-      if(j.endpoint.module!=lifted_id_) g.excludeClipRegion(lifted_);
+      if(j.endpoint.module!=lifted_id_ && !lifted_.isEmpty()) g.excludeClipRegion(lifted_);
       float hood=r+4.f, x=j.position.x, y=j.position.y;
       g.setColour(Colour(0xff292e32));
       if(j.facing==0 && !j.owner.isEmpty()) {
@@ -151,6 +141,35 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       }
       g.restoreState();
     }
+    // Draw all valid parameter destinations independently of socket opacity
+    // and cable style. In particular, the oscillator level, pitch and phase
+    // targets use exactly the same rendering path as filter parameters.
+    const auto* hot_target=dragging_?jackAt(pointer_):nullptr;
+    for(const auto& j:jacks_) {
+      if(!j.visible || j.occluded || j.parameter_radius<=0.f) continue;
+      bool valid=dragging_ && isAllowed(j.endpoint);
+      const vita_mod::Cable* connected=nullptr;
+      for(const auto& c:graph_.cables) if(c.to==j.endpoint) { connected=&c; break; }
+      if(!valid && !connected) continue;
+      Colour color=valid?sourceColor(source_,j.color):sourceColor(connected->from,j.color);
+      color=color.interpolatedWith(Colours::white,0.14f).withAlpha(1.f);
+      float radius=j.parameter_radius;
+      bool hot=hot_target==&j;
+      float width=hot?3.25f:2.5f;
+      g.saveState();
+      g.reduceClipRegion(j.clip);
+      if(j.endpoint.module!=lifted_id_ && !lifted_.isEmpty()) g.excludeClipRegion(lifted_);
+      auto outline=[&](float stroke) {
+        if(j.parameter_text.isEmpty())
+          g.drawEllipse(Rectangle<float>(j.position.x-radius,j.position.y-radius,2*radius,2*radius),stroke);
+        else g.drawRoundedRectangle(j.parameter_text.toFloat(),std::min(3.f,radius),stroke);
+      };
+      g.setColour(Colour(0xff17191b));
+      outline(width+2.f);
+      g.setColour(color);
+      outline(width);
+      g.restoreState();
+    }
     // Cables sit above the sockets, including the live dragged cable.
     for(const auto& c:graph_.cables) {
       auto* a=find(c.from); auto* b=find(c.to);
@@ -161,7 +180,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       if(dragging_ && !(source_==c.from)) alpha*=0.35f;
       if(!a->visible || !b->visible) alpha*=0.5f;
       g.saveState();
-      if(c.from.module!=lifted_id_ && c.to.module!=lifted_id_) g.excludeClipRegion(lifted_);
+      if(c.from.module!=lifted_id_ && c.to.module!=lifted_id_ && !lifted_.isEmpty()) g.excludeClipRegion(lifted_);
       g.setColour(Colours::black.withAlpha(alpha*0.55f));
       g.strokePath(path,PathStrokeType(4.5f,PathStrokeType::curved,PathStrokeType::rounded));
       g.setColour(a->color.withAlpha(alpha));
@@ -194,16 +213,8 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       return;
     }
     if(!jack || jack->input) return;
-    vita_mod::PatchGraph g;
-    if(!g.load(graph_)) return;
-    source_=jack->endpoint; allowed_.clear();
-    // Only advertise connections the real DSP compiler can execute.
-    for(const auto& dest:g.compatibleDestinations(source_)) {
-      auto candidate=graph_;
-      candidate.cables.push_back({source_,dest,1.f});
-      vita_mod::AudioPlan compiled;
-      if(vita_mod::compileAudioPlan(candidate,compiled)) allowed_.push_back(dest);
-    }
+    source_=jack->endpoint;
+    allowed_=vita_mod::compiledPatchDestinations(graph_,source_);
     pointer_=e.position; dragging_=true;
     redrawImage(true);
   }
@@ -264,7 +275,12 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     return fallback;
   }
   const Jack* jackAt(Point<float> point) const {
-    for(const auto& j:jacks_) if(j.visible && !j.occluded && (j.parameter_text.isEmpty()?j.position.getDistanceFrom(point)<=std::max(10.f,j.parameter_radius):j.parameter_text.expanded(3).contains(point.roundToInt()))) return &j;
+    for(const auto& j:jacks_) {
+      if(!j.visible || j.occluded || !j.clip.contains(point.roundToInt())) continue;
+      // A nearby invalid socket must not steal a valid parameter drop.
+      if(dragging_ && (!j.input || !isAllowed(j.endpoint))) continue;
+      if(j.parameter_text.isEmpty()?j.position.getDistanceFrom(point)<=std::max(10.f,j.parameter_radius):j.parameter_text.expanded(3).contains(point.roundToInt())) return &j;
+    }
     return nullptr;
   }
   bool isAllowed(const vita_mod::Endpoint& e) const {

@@ -4,6 +4,34 @@
 namespace vita_mod {
 inline bool modularAudioEditorSelfTest() {
   using D=LegacyDestination;
+  // Exercise precisely the destination list used by the on-screen overlay.
+  // Independent oscillators accept all three parameters; a downstream filter
+  // cannot modulate its upstream oscillator without an explicit delay.
+  {
+    PatchGraph g;
+    auto a=g.add(audioModule(Kind::Oscillator,0));
+    auto b=g.add(audioModule(Kind::Oscillator,1));
+    auto f=g.add(audioModule(Kind::Filter,0));
+    auto out=g.add(audioModule(Kind::Master));
+    if(!a || !b || !f || !out || !audioConnect(g,a,f) || !audioConnect(g,f,out)) return false;
+    auto targets=compiledPatchDestinations(g.state(),{a,"out"});
+    auto has=[](const std::vector<Endpoint>& list,ModuleId id,const char* key) {
+      return std::find(list.begin(),list.end(),Endpoint{id,key})!=list.end();
+    };
+    for(auto key:{"level","pitch","phase"}) {
+      if(!has(targets,b,key) || has(targets,a,key)) return false;
+      auto filter_targets=compiledPatchDestinations(g.state(),{f,"out"});
+      if(!has(filter_targets,b,key) || has(filter_targets,a,key)) return false;
+    }
+    if(!has(targets,f,"cutoff")) return false;
+    if(!g.connect({{a,"out"},{b,"phase"},.5f})) return false;
+    if(has(compiledPatchDestinations(g.state(),{a,"out"}),b,"phase")) return false;
+    auto control=g.add(controlSourceModule(0));
+    if(!control) return false;
+    auto control_targets=compiledPatchDestinations(g.state(),{control,"out"});
+    for(auto key:{"level","pitch","phase"}) if(!has(control_targets,b,key)) return false;
+    if(has(control_targets,f,"in")) return false;
+  }
   // All legacy destination/power/serial states, matched against the original
   // producers and two-filter router behavior (including disabled dual fallback).
   for(int dest=0;dest<5;++dest) for(int a=0;a<2;++a) for(int b=0;b<2;++b)

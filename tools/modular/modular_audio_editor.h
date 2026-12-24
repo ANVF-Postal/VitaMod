@@ -44,6 +44,19 @@ inline Endpoint parameterEndpoint(const GraphState& s,ModuleId id,const std::str
     for(const auto& p:m.ports) if(p.kind==PortKind::Parameter && p.key==key && p.audio_rate) return {id,key};
   return {};
 }
+// The visible drag targets must match the actual executable patch graph.
+inline std::vector<Endpoint> compiledPatchDestinations(const GraphState& state,const Endpoint& source) {
+  PatchGraph graph;
+  std::vector<Endpoint> targets;
+  if(!graph.load(state)) return targets;
+  for(const auto& dest:graph.compatibleDestinations(source)) {
+    auto candidate=state;
+    candidate.cables.push_back({source,dest,1.f});
+    AudioPlan compiled;
+    if(compileAudioPlan(candidate,compiled)) targets.push_back(dest);
+  }
+  return targets;
+}
 inline bool fixedAudioCable(const GraphState& s,const Cable& cable) {
   for(const auto& m:s.modules) if(m.id==cable.from.module && m.kind==Kind::FxLane)
     for(const auto& dest:s.modules) if(dest.id==cable.to.module && dest.kind==Kind::Master) return true;
