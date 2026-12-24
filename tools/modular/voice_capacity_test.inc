@@ -81,6 +81,11 @@
     compileAudioPlan(restored_pool,compiled_pool)&&compiled_pool.instances[8]==oscs[8]&&
     compiled_pool.instances[Plan::kGenerators+4]==processors[4]&&
     controls["osc_12_transpose"]->value()==24.f&&controls["filter_5_cutoff"]->value()==8.f;
+  unsigned before_recall=engine->instanceBuilds();
+  bool fresh_recall=synth.loadFromJson(snapshot)&&
+      engine->instanceBuilds()==before_recall+Plan::kOscillators+Plan::kFilters;
+  std::cout<<"Fresh DSP on identical preset recall "<<fresh_recall<<newLine;
+  recalled=recalled&&fresh_recall;
   engine->allSoundsOff();
   for(int note=60;note<68;++note) engine->noteOn(note,.55f,0,0);
   bool clean=livePeak()>.001f;

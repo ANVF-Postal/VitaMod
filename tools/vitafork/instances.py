@@ -104,7 +104,7 @@ def apply(write, replace, modular):
 
     p=modules+'synth_voice_handler.h'
     replace(p,'      unsigned oscillatorAttachCount(int index)', '''      VoiceInstances instances;
-      bool prepareInstances(const vita_mod::AudioPlan& plan) {
+      bool prepareInstances(const vita_mod::AudioPlan& plan,bool fresh) {
         constexpr int width=poly_float::kSize/2;
         constexpr int batches=(kMaxPolyphony+width-1)/width;
         return instances.publish(plan,batches,[this](int slot,PatchBatch& voice) {
@@ -117,21 +117,21 @@ def apply(write, replace, modular):
             if(!voice.dsp[i]) return false;
           }
           return true;
-        });
+        },fresh);
       }
       unsigned oscillatorAttachCount(int index)''')
     replace(modules+'synth_voice_handler.cpp','new VoicePatchRouter(audio_routing_)',
             'new VoicePatchRouter(audio_routing_,&instances,&render_batch_)')
     replace(engine+'h','''      void setModularAudioRouting(const vita_mod::AudioPlan& plan) {
         pending_audio_routing_.publish(plan);
-      }''','''      bool setModularAudioRouting(const vita_mod::AudioPlan& plan);
+      }''','''      bool setModularAudioRouting(const vita_mod::AudioPlan& plan,bool fresh=false);
       void collectInstances();
       unsigned instanceBuilds() const;''')
     replace(engine+'h','      vita_mod::AudioPlanExchange pending_audio_routing_;','')
     replace(engine+'cpp','    pending_audio_routing_.tryRead(active_audio_routing_);',
             '    voice_handler_->instances.consume(active_audio_routing_);')
-    replace(engine+'cpp','  void SoundEngine::process(int num_samples) {','''  bool SoundEngine::setModularAudioRouting(const vita_mod::AudioPlan& plan) {
-    try { return voice_handler_->prepareInstances(plan); }
+    replace(engine+'cpp','  void SoundEngine::process(int num_samples) {','''  bool SoundEngine::setModularAudioRouting(const vita_mod::AudioPlan& plan,bool fresh) {
+    try { return voice_handler_->prepareInstances(plan,fresh); }
     catch(const std::bad_alloc&) { return false; }
   }
   void SoundEngine::collectInstances() { voice_handler_->instances.collect(); }
@@ -143,7 +143,7 @@ def apply(write, replace, modular):
     replace('src/common/synth_base.cpp','''  modular_audio_graph_ = graph;
   modular_audio_enabled_ = true;
   engine_->setModularAudioRouting(compiled);''','''  auto saved=graph;
-  if(!engine_->setModularAudioRouting(compiled)) return false;
+  if(!engine_->setModularAudioRouting(compiled,fresh)) return false;
   modular_audio_graph_=std::move(saved);
   modular_audio_enabled_ = true;''')
     replace('src/common/synth_base.cpp','void SynthBase::clearModularAudioGraph() {','''void SynthBase::collectPatchInstances() {
@@ -155,3 +155,19 @@ void SynthBase::clearModularAudioGraph() {''')
     replace('src/interface/editor_sections/synthesis_interface.cpp','void SynthesisInterface::timerCallback() {',
             '''void SynthesisInterface::timerCallback() {
   if(rack_synth_) rack_synth_->collectPatchInstances();''')
+    # IDs are local to a preset. Identical bindings in a newly loaded preset
+    # must never inherit live oscillator feedback or comb delay state.
+    sig='setModularAudioGraph(const vita_mod::GraphState& graph)'
+    replace('src/common/synth_base.h',sig,sig[:-1]+', bool fresh=false)')
+    replace('src/common/synth_base.cpp',sig,sig[:-1]+', bool fresh)')
+    replace('src/common/load_save.cpp','synth->setModularAudioGraph(patch.state())',
+            'synth->setModularAudioGraph(patch.state(),true)')
+
+    # Formant owns a nested modulation router, unlike the other models.
+    sig='setPatchParameters(const PatchFilterSignals& signals)'
+    replace(modules+'filter_module.h',sig,sig[:-1]+',PatchBatch* batch=nullptr)')
+    replace(modules+'filter_module.cpp',sig,sig[:-1]+',PatchBatch* batch)')
+    replace(modules+'filter_module.cpp','static_cast<FormantModule*>(getLocalProcessor(formant_filter_))->setPatchParameters(signals);',
+            '''auto* formant=batch?batch->dsp[constants::kFormant].get():getLocalProcessor(formant_filter_);
+    static_cast<FormantModule*>(formant)->setPatchParameters(signals);''')
+    replace(modules+'filters_module.cpp','module->setPatchParameters(signals);','module->setPatchParameters(signals,batch);')

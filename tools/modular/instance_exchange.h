@@ -26,7 +26,8 @@ class InstanceExchange {
   unsigned builds_=0;
  public:
   template<class Make>
-  bool publish(const AudioPlan& plan,int batches,Make make) {
+  bool publish(const AudioPlan& plan,int batches,Make make,bool fresh=false) {
+    if(batches<1) return false;
     Table next;
     next.plan=plan;
     unsigned added=0;
@@ -34,8 +35,8 @@ class InstanceExchange {
       auto id=plan.instances[i];
       if(!id || i==AudioPlan::kOscillators) continue;
       auto& item=next.entries[i];
-      item=latest_.entries[i];
-      if(item && item->id==id) continue;
+      if(!fresh) item=latest_.entries[i];
+      if(item && item->id==id && int(item->voices.size())==batches) continue;
       item=std::make_shared<Instance>(id);
       item->voices.reserve(batches);
       for(int v=0;v<batches;++v) {
