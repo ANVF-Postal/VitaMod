@@ -8,6 +8,7 @@ void SynthesisInterface::saveVoiceOrder() {
   rack_synth_->setVoiceRackOrder(String(vita_mod::encodeVoiceRack(voice_order_)));
   std::vector<int> generators,filters;
   for(int id:voice_order_) {
+    if(id==vita_mod::kVoiceRowBreak) continue;
     if(id<kGenerators) generators.push_back(id);
     else filters.push_back(id-kGenerators);
   }
@@ -25,7 +26,11 @@ bool SynthesisInterface::voicePresent(int id) const {
 }
 std::vector<int> SynthesisInterface::visibleVoiceOrder() const {
   std::vector<int> result;
-  for(int id:voice_order_) if(voicePresent(id) && voiceCard(id)->getParentComponent()==&rack_content_) result.push_back(id);
+  for(int id:voice_order_) {
+    if(id==vita_mod::kVoiceRowBreak) {
+      if(!result.empty() && result.back()!=vita_mod::kVoiceRowBreak) result.push_back(id);
+    } else if(voicePresent(id) && voiceCard(id)->getParentComponent()==&rack_content_) result.push_back(id);
+  }
   return result;
 }
 std::vector<int> SynthesisInterface::voiceHeights() const {
@@ -40,31 +45,47 @@ int SynthesisInterface::freeVoiceSlot(bool filter) const {
   for(int i=begin;i<end;++i) if(!voicePresent(i)) return i;
   return -1;
 }
-void SynthesisInterface::showVoiceAdd(Component* anchor,int after,bool half_only) {
-  PopupItems options;
-  if(!half_only && freeVoiceSlot(false)>=0) options.addItem(1,"Oscillator");
-  if(freeVoiceSlot(true)>=0) options.addItem(2,"Filter");
-  if((half_only || freeVoiceSlot(false)<0) && freeVoiceSlot(true)<0) return;
-  showPopupSelector(anchor,{0,anchor->getHeight()},options,[this,after,half_only](int choice) {
-    if(choice!=1 && choice!=2) return;
-    if(choice==1 && half_only) return;
-    int id=freeVoiceSlot(choice==2);
-    if(id<0) return;
-    if(drag_slot_>=0) { commitVoiceDrag(); cancelVoiceDrag(); }
-    // Do not use a stale popup's vacant slot following a preset/layout edit.
-    if(half_only && (after<kGenerators || after>=kVoiceCards || !voicePresent(after))) return;
-    if(half_only) {
-      auto layout=vita_mod::layoutVoiceRack(visibleVoiceOrder(),voiceHeights(),kGenerators,
-          rack_viewport_.getWidth(),std::max(1,(int)getPadding()));
-      if(std::none_of(layout.vacancies.begin(),layout.vacancies.end(),[after](const vita_mod::VoiceRackVacancy& v){return v.after==after;})) return;
-    }
-    vita_mod::insertVoiceRackAfter(voice_order_,id,after);
-    saveVoiceOrder();
-    auto* presence=choice==2?filter_presence_[id-kGenerators].get():oscillator_presence_[id].get();
-    presence->setToggleState(true,sendNotificationSync);
-    rack_viewport_.setViewPosition(0,std::max(0,voiceCard(id)->getBottom()-rack_viewport_.getHeight()));
+void SynthesisInterface::toggleVoicePicker() {
+  if(drag_slot_>=0) return;
+  picker_open_=!picker_open_;
+  picker_extra_=0;
+  updateRackVisibility();
+  if(picker_open_) {
+    int top=add_module_->getY();
+    int bottom=picker_types_[1]->getBottom();
+    int h=rack_viewport_.getHeight(),old=rack_viewport_.getViewPositionY();
+    // Reveal the expanded list once. Subsequent adds preserve the exact
+    // header's on-screen position rather than jumping to the latest card.
+    if(bottom>old+h) rack_viewport_.setViewPosition(0,std::min(top,std::max(old,bottom-h)));
     rackScrolled();
-  });
+  }
+}
+void SynthesisInterface::addVoiceModule(bool filter,int after,bool from_picker) {
+  int id=freeVoiceSlot(filter);
+  if(id<0) return;
+  if(drag_slot_>=0) { commitVoiceDrag(); cancelVoiceDrag(); }
+  if(after>=0) {
+    if(after<kGenerators || after>=kVoiceCards || !voicePresent(after)) return;
+    auto layout=vita_mod::layoutVoiceRack(visibleVoiceOrder(),voiceHeights(),kGenerators,
+        rack_viewport_.getWidth(),std::max(1,(int)getPadding()));
+    if(std::none_of(layout.vacancies.begin(),layout.vacancies.end(),[after](const vita_mod::VoiceRackVacancy& v){return v.after==after;})) return;
+  }
+  int old_header=add_module_->getY(),old_scroll=rack_viewport_.getViewPositionY();
+  vita_mod::insertVoiceRackAfter(voice_order_,id,after);
+  saveVoiceOrder();
+  auto* presence=filter?filter_presence_[id-kGenerators].get():oscillator_presence_[id].get();
+  presence->setToggleState(true,sendNotificationSync);
+  if(from_picker && picker_open_) {
+    int target=vita_mod::voicePickerScrollOffset(old_header,old_scroll,add_module_->getY());
+    int height=vita_mod::voicePickerContentHeight(rack_content_.getHeight(),rack_viewport_.getHeight(),target);
+    picker_extra_+=height-rack_content_.getHeight();
+    rack_content_.setSize(rack_content_.getWidth(),height);
+    rack_scroll_->setRangeLimits(0,height,dontSendNotification);
+    rack_viewport_.setViewPosition(0,target);
+  } else {
+    rack_viewport_.setViewPosition(0,std::max(0,voiceCard(id)->getBottom()-rack_viewport_.getHeight()));
+  }
+  rackScrolled();
 }
 Rectangle<int> SynthesisInterface::terminalCard(int i) {
   int gap=std::max(1,(int)getPadding());
@@ -96,10 +117,27 @@ void SynthesisInterface::layoutVoiceCards(const std::vector<int>& order,bool ani
     }
     card->setScrollWheelEnabled(false);
   }
-  bool available=freeVoiceSlot(false)>=0 || freeVoiceSlot(true)>=0;
   auto* add=add_module_.get();
-  add->setVisible(available && !animated); add->getGlComponent()->setVisible(available && !animated);
-  if(available) add->setBounds(0,layout.end,width,heading_);
+  add->setVisible(!animated); add->getGlComponent()->setVisible(!animated);
+  add->setBounds(0,layout.end,width,heading_);
+  for(int i=0;i<2;++i) {
+    auto* arrow=picker_arrows_[i].get();
+    int size=std::max(1,heading_);
+    arrow->setBounds(i==0?0:std::max(0,width-size),0,size,size);
+    arrow->setExpanded(picker_open_);
+    arrow->setVisible(!animated);
+  }
+  for(int i=0;i<2;++i) {
+    auto* b=picker_types_[i].get();
+    bool show=picker_open_ && !animated;
+    b->setVisible(show); b->getGlComponent()->setVisible(show);
+    b->setBounds(0,layout.end+heading_+gap+i*(heading_+gap),width,heading_);
+    bool available=freeVoiceSlot(i==1)>=0;
+    b->setEnabled(available);
+    String label=i==0?"OSCILLATOR":"FILTER";
+    if(!available) label+=" (FULL)";
+    if(b->getButtonText()!=label) b->setText(label);
+  }
   for(int i=0;i<vital::kNumFilters;++i) {
     auto* b=half_add_[i].get();
     bool show=!animated && freeVoiceSlot(true)>=0 && i<int(layout.vacancies.size());
@@ -112,7 +150,7 @@ void SynthesisInterface::layoutVoiceCards(const std::vector<int>& order,bool ani
       b->setBounds(r.x+(r.w-size)/2,r.y+(r.h-size)/2,size,size);
     }
   }
-  int total=std::max(rack_viewport_.getHeight(),layout.end+(available?heading_+gap:0));
+  int total=std::max(rack_viewport_.getHeight(),layout.end+heading_+gap+(picker_open_?2*(heading_+gap)+picker_extra_:0));
   if(rack_content_.getWidth()!=width || rack_content_.getHeight()!=total) rack_content_.setSize(width,total);
   rack_scroll_->setRangeLimits(0,total,dontSendNotification);
 }
@@ -156,6 +194,7 @@ void SynthesisInterface::tickVoiceDrag() {
   auto targets=vita_mod::layoutVoiceRack(drag_order_,heights,kGenerators,width,gap);
   bool settled=!drag_held_;
   if(settled) for(int id:drag_order_) {
+    if(id==vita_mod::kVoiceRowBreak) continue;
     auto r=targets.cards[id]; if(voiceCard(id)->getPosition()!=Point<int>(r.x,r.y)) {settled=false;break;}
   }
   laying_out_=false;

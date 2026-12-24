@@ -5879,6 +5879,78 @@ replace(p,'        ordered_state.erase("vitamod_filter_order");','''        drag
 replace(p,'synth.getFilterRackOrder()=="1234";','synth.getFilterRackOrder()=="1234" && synth.getVoiceRackOrder().isEmpty();')
 replace(p,'Animated rack ordering and oscillator order state: ','Animated unified voice rack ordering and preset state: ')
 
+# Whole-row movement and persistent inline add module picker.
+p="src/interface/editor_sections/synthesis_interface.h"
+replace(p,'class SynthBase;', '''class SynthBase;
+
+// Native GL chevrons sit on the button and pass clicks through to it.
+class VoicePickerChevron : public OpenGlImageComponent {
+ public:
+  VoicePickerChevron() : OpenGlImageComponent("Voice picker chevron") {
+    setInterceptsMouseClicks(false,false);
+    setUseAlpha(true); setScissor(true);
+  }
+  void setExpanded(bool expanded) {
+    if(expanded_==expanded) return;
+    expanded_=expanded; redrawImage(true);
+  }
+  void paint(Graphics& g) override {
+    float x=getWidth()*.5f,y=getHeight()*.5f,w=std::max(2.f,getHeight()*.22f);
+    float sign=expanded_?-1.f:1.f;
+    Path chevron;
+    chevron.startNewSubPath(x-w,y-sign*w*.5f);
+    chevron.lineTo(x,y+sign*w*.5f);
+    chevron.lineTo(x+w,y-sign*w*.5f);
+    g.setColour(Colour(0xffc1c5ca));
+    g.strokePath(chevron,PathStrokeType(std::max(1.5f,getHeight()*.08f),PathStrokeType::curved,PathStrokeType::rounded));
+  }
+ private:
+  bool expanded_=false;
+};''')
+replace(p,'    void showVoiceAdd(Component* anchor,int after,bool half_only);','''    void toggleVoicePicker();
+    void addVoiceModule(bool filter,int after=-1,bool from_picker=false);
+    bool picker_open_=false;
+    int picker_extra_=0;
+    std::unique_ptr<OpenGlToggleButton> picker_types_[2];
+    std::unique_ptr<VoicePickerChevron> picker_arrows_[2];''')
+p="src/interface/editor_sections/synthesis_interface.cpp"
+replace(p,'  add_module_->onClick=[this]{showVoiceAdd(add_module_.get(),-1,false);};','''  add_module_->onClick=[this]{toggleVoicePicker();};
+  for(int i=0;i<2;++i) {
+    auto& arrow=picker_arrows_[i];
+    arrow=std::make_unique<VoicePickerChevron>();
+    addOpenGlComponent(arrow.get());
+    add_module_->addAndMakeVisible(arrow.get());
+    auto& type=picker_types_[i];
+    type=std::make_unique<OpenGlToggleButton>(i==0?"Add oscillator from picker":"Add filter from picker");
+    type->setText(i==0?"OSCILLATOR":"FILTER");
+    type->setLookAndFeel(TextLookAndFeel::instance());
+    type->setClickingTogglesState(false);
+    rack_content_.addAndMakeVisible(type.get()); addOpenGlComponent(type->getGlComponent());
+    type->onClick=[this,i]{addVoiceModule(i==1,-1,true);};
+    type->setVisible(false); type->getGlComponent()->setVisible(false);
+  }''')
+replace(p,'    button->onClick=[this,i]{showVoiceAdd(half_add_[i].get(),half_after_[i],true);};',
+          '    button->onClick=[this,i]{addVoiceModule(true,half_after_[i],false);};')
+replace(p,'  for(int id:voice_order_) {\n    auto* card=voiceCard(id);','  for(int id:voice_order_) {\n    if(id==vita_mod::kVoiceRowBreak) continue;\n    auto* card=voiceCard(id);')
+# Discard temporary scroll padding when a different preset is loaded; the
+# open/closed picker itself remains a UI preference.
+replace(p,'  cancelVoiceDrag();\n  loadVoiceOrder();','  cancelVoiceDrag();\n  picker_extra_=0;\n  loadVoiceOrder();')
+# New rows may trigger an early layout while constructing the picker.
+replace(p,'  if(getWidth()<=0 || getHeight()<=0 || !add_module_ || !enable_patching_) return;',
+          '  if(getWidth()<=0 || getHeight()<=0 || !add_module_ || !enable_patching_ || !picker_types_[1]) return;')
+# The modulation glance list should not draw a frame shadow for an empty
+# viewport. Instead it is limited to actual visible source rows.
+p="src/interface/editor_sections/modulation_interface.cpp"
+replace(p,'  paintTabShadow(g, source_viewport_.getBounds());','''  if(!source_order_.empty()) {
+    auto occupied=getLocalArea(&source_content_,Rectangle<int>(0,0,source_content_.getWidth(),
+        int(source_order_.size())*source_tab_height_)).getIntersection(source_viewport_.getBounds());
+    if(!occupied.isEmpty()) paintTabShadow(g,occupied);
+  }''')
+replace(p,'  source_scroll_->setRangeLimits(0, source_content_.getHeight(), dontSendNotification);','''  bool source_overflow=y>source_viewport_.getHeight();
+  source_scroll_->setVisible(source_overflow);
+  source_scroll_->getGlComponent()->setVisible(source_overflow);
+  source_scroll_->setRangeLimits(0, source_content_.getHeight(), dontSendNotification);''')
+
 # Distinct preset feature version: older three-oscillator builds must reject
 # newer four-wavetable states rather than indexing beyond their old arrays.
 for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/JuceHeader.h",
@@ -5887,7 +5959,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.15.0").replace("0x10006", "0x10f00").replace("1,0,6,0", "1,15,0,0"))
+    write(p, s.replace("1.0.6", "1.15.1").replace("0x10006", "0x10f01").replace("1,0,6,0", "1,15,1,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

@@ -21,6 +21,28 @@ inline bool voiceRackTest() {
   if(layout.cards[12].x!=404 || layout.cards[12].y!=layout.cards[9].y || !layout.vacancies.empty()) return false;
   if(!moveVoiceRackAt(visible,heights,g,w,gap,12,0,layout.cards[9].y) || visible[1]!=12) return false;
   if(!moveVoiceRackAt(visible,heights,g,w,gap,1,0,0) || visible.front()!=1) return false;
+  // Moving a full card through four filters may only target row boundaries.
+  std::vector<int> pairs={0,9,10,11,12,8};
+  for(int y=0;y<1000;y+=7) {
+    moveVoiceRackAt(pairs,heights,g,w,gap,0,0,y);
+    auto r=layoutVoiceRack(pairs,heights,g,w,gap);
+    if(r.cards[9].y!=r.cards[10].y || r.cards[11].y!=r.cards[12].y) return false;
+  }
+  pairs={9,10,11,12,0,8};
+  if(!moveVoiceRackAt(pairs,heights,g,w,gap,0,0,258) ||
+     pairs!=std::vector<int>({9,10,0,11,12,8})) return false;
+  // A singleton preceding a full card must not steal a filter from a pair
+  // when the full card moves away; the explicit break survives save/reload.
+  std::vector<int> mixed={9,0,10,11,8};
+  if(!moveVoiceRackAt(mixed,heights,g,w,gap,0,0,700)) return false;
+  auto r=layoutVoiceRack(mixed,heights,g,w,gap);
+  if(r.cards[10].y!=r.cards[11].y || r.cards[9].y==r.cards[10].y ||
+     std::find(mixed.begin(),mixed.end(),kVoiceRowBreak)==mixed.end()) return false;
+  auto saved=mergeVoiceRackOrder(order,mixed);
+  auto restored=decodeVoiceRack(encodeVoiceRack(saved),"","",g,f);
+  if(restored!=saved) return false;
+  if(voicePickerScrollOffset(300,80,480)!=260 || voicePickerContentHeight(550,400,260)!=660 ||
+     voicePickerScrollOffset(300,0,100)!=0) return false;
   auto merged=mergeVoiceRackOrder(order,visible);
   if(merged.size()!=order.size()) return false;
   std::vector<int> projected; for(int id:merged) if(std::find(visible.begin(),visible.end(),id)!=visible.end()) projected.push_back(id);
