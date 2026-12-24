@@ -20,6 +20,9 @@ inline bool modularAudioEditorSelfTest() {
       auto deps=plan.dependencies();
       if(VoiceSchedule::build(deps,7).runs!=7) return false;
       deps[0]|=1u<<1;
+      auto dormant=plan.dependencies(0,0xffu);
+      dormant[0]|=1u<<1;
+      if(VoiceSchedule::build(dormant,7).runs!=7) return false;
       auto fm=VoiceSchedule::build(deps,7);
       if(depth==0.f) {
         if(fm.runs!=7 || fm.order[0]!=1) return false;
@@ -47,7 +50,7 @@ inline bool modularAudioEditorSelfTest() {
     }
     if(!has(targets,f,"cutoff")) return false;
     for(auto key:{"wave_warp","spectral_warp"}) {
-      if(!has(targets,b,key) || has(targets,a,key) ||
+      if(!has(targets,b,key) || !has(targets,a,key) ||
           has(compiledPatchDestinations(g.state(),{f,"out"}),a,key)) return false;
     }
     for(auto key:{"distortion_type","spectral_morph_type"})
@@ -60,6 +63,21 @@ inline bool modularAudioEditorSelfTest() {
        std::abs(AudioPlan::modDepth(warp_plan.spectral_warp,1)+.5f)>.001f||
        !(warp_plan.dependencies()[1]&1u)||g.connect({{b,"out"},{a,"wave_warp"},1.f})||
        !g.disconnect(wave)||!g.disconnect(spectral)) return false;
+    for(auto key:{"wave_warp","spectral_warp"}) {
+      Cable feedback{{a,"out"},{a,key},-.65f};
+      Cable external{{b,"out"},{a,key},.4f};
+      AudioPlan tested;
+      if(!g.connect(feedback)||g.connect(feedback)||!g.connect(external)||
+         !compileAudioPlan(g.state(),tested)||tested.dependencies()[0]!=2||
+         tested.dependencies(0,0)[0]!=0||g.connect({{a,"out"},{b,"pitch"},.5f})) return false;
+      AudioPlanExchange exchange;
+      exchange.publish(tested);
+      AudioPlan published;
+      if(!exchange.tryRead(published)||!(published==tested)) return false;
+      const auto& bank=feedback.to.port=="wave_warp"?published.wave_warp:published.spectral_warp;
+      if(std::abs(AudioPlan::selfDepth(bank,0)+.65f)>.001f||
+         !g.disconnect(feedback)||!g.disconnect(external)) return false;
+    }
     Cable self{{a,"out"},{a,"phase"},.75f};
     Cable self_pitch{{a,"out"},{a,"pitch"},-.5f},self_level{{a,"out"},{a,"level"},.25f};
     if(!g.connect(self) || g.connect(self) || !g.connect(self_pitch) || !g.connect(self_level) ||

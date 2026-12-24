@@ -84,11 +84,19 @@ struct AudioPlan {
     return result;
   }
   // Both signal routes and parameter modulation are dependencies.
-  std::array<uint16_t,kSources> dependencies() const {
+  std::array<uint16_t,kSources> dependencies(uint16_t wave_enabled=0xffu,
+                                             uint16_t spectral_enabled=0xffu) const {
     std::array<uint16_t,kSources> deps{};
     for(int i=0;i<kOscillators;++i)
-      deps[i]=((modDependencies(amplitude,i)|modDependencies(pitch,i)|modDependencies(phase,i))&~uint16_t(1u<<i)) |
-              modDependencies(wave_warp,i)|modDependencies(spectral_warp,i);
+    {
+      // The authoring graph validates every cable. At render time a disabled
+      // warp consumes no signal and cannot close a loop with native FM/RM.
+      const uint16_t bit=uint16_t(1u<<i);
+      uint16_t inputs=modDependencies(amplitude,i)|modDependencies(pitch,i)|modDependencies(phase,i);
+      if(wave_enabled&bit) inputs|=modDependencies(wave_warp,i);
+      if(spectral_enabled&bit) inputs|=modDependencies(spectral_warp,i);
+      deps[i]=inputs&~bit; // all five self inputs use local history
+    }
     for(int i=0;i<kFilters;++i) {
       auto& d=deps[kGenerators+i];
       d=modDependencies(cutoff,i);

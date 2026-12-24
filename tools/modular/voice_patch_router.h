@@ -27,7 +27,12 @@ class VoicePatchRouter : public SynthModule {
     auto* f=static_cast<FiltersModule*>(getLocalProcessor(filters_));
     p->preparePatch(num_samples);
     f->preparePatch(num_samples);
-    auto deps=plan.dependencies();
+    uint16_t wave_enabled=0,spectral_enabled=0;
+    for(int i=0;i<R::kOscillators;++i) {
+      if(p->patchWarpEnabled(i,false)) wave_enabled|=uint16_t(1u<<i);
+      if(p->patchWarpEnabled(i,true)) spectral_enabled|=uint16_t(1u<<i);
+    }
+    auto deps=plan.dependencies(wave_enabled,spectral_enabled);
     uint16_t active=uint16_t(1u<<R::kOscillators);
     // Do not render a filter with no consumer. A filter used solely as a
     // modulation source still runs, even if it has no ordinary audio route.
@@ -57,7 +62,7 @@ class VoicePatchRouter : public SynthModule {
       int count=0;
       for(int i=0;i<R::kModInputs;++i) {
         int source_id=R::modSource(bank,dest,i);
-        // The oscillator self source is one-sample history within the oscillator,
+        // The oscillator self source is delayed history within the oscillator,
         // never the current/previous block buffer managed by this router.
         if(oscillator_bank && source_id==dest) continue;
         const Output* control=source_id>=R::kSources?input(source_id-R::kSources)->source:nullptr;
@@ -97,10 +102,15 @@ class VoicePatchRouter : public SynthModule {
       if(slot<R::kOscillators) {
         auto pitch=modulation(plan.pitch,slot,0,true),phase=modulation(plan.phase,slot,1,true);
         auto level=modulation(plan.amplitude,slot,2,true);
-        auto wave=modulation(plan.wave_warp,slot,3),spectral=modulation(plan.spectral_warp,slot,4);
+        // Skip inactive inputs here too. A skipped dependency may not have rendered yet.
+        const bool wave_on=(wave_enabled&(1u<<slot))!=0;
+        const bool spectral_on=(spectral_enabled&(1u<<slot))!=0;
+        auto wave=wave_on?modulation(plan.wave_warp,slot,3,true):ModSignal{};
+        auto spectral=spectral_on?modulation(plan.spectral_warp,slot,4,true):ModSignal{};
         p->processPatchOscillator(slot,num_samples,pitch.buffer,pitch.depth*R::kPitchDepthSemitones,
           phase.buffer,phase.depth*R::kPhaseDepthCycles,level.buffer,level.depth,plan.selfPhaseDepth(slot)*R::kPhaseDepthCycles,
-          plan.selfPitchDepth(slot)*R::kPitchDepthSemitones,plan.selfLevelDepth(slot),wave.buffer,wave.depth,spectral.buffer,spectral.depth);
+          plan.selfPitchDepth(slot)*R::kPitchDepthSemitones,plan.selfLevelDepth(slot),wave.buffer,wave.depth,spectral.buffer,spectral.depth,
+          wave_on?R::selfDepth(plan.wave_warp,slot):0.f,spectral_on?R::selfDepth(plan.spectral_warp,slot):0.f);
       } else if(slot>=R::kGenerators) {
         int filter=slot-R::kGenerators;
         auto cutoff=modulation(plan.cutoff,filter,0);

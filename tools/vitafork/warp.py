@@ -1,6 +1,6 @@
 # VitaMod contributors. GPL-3.0-or-later.
 
-def apply(replace):
+def apply(replace, modular):
     # New destinations are rotary rings, not their full labels/hit rectangles.
     p="src/interface/editor_sections/oscillator_section.h"
     replace(p,'    Rectangle<int> audioPhaseBounds() const;','''    Rectangle<int> audioPhaseBounds() const;
@@ -24,41 +24,93 @@ Rectangle<int> OscillatorSection::audioWarpBounds(bool spectral) const {
                    spectral?"spectral_warp":"wave_warp");
     }''')
 
+    # Read the same native mode controls as the oscillator. Dormant warp
+    # cables must neither schedule a source nor read its stale scratch buffer.
+    p="src/synthesis/modules/oscillator_module.h"
+    replace(p,'      SynthOscillator::DistortionType getDistortionType() {','''      bool spectralWarpEnabled() const {
+        return spectral_mode_ && int(spectral_mode_->value())!=SynthOscillator::kNoSpectralMorph;
+      }
+      SynthOscillator::DistortionType getDistortionType() {''')
+    replace(p,'      Value* distortion_type_;','      Value* distortion_type_;\n      Value* spectral_mode_=nullptr;')
+    p="src/synthesis/modules/oscillator_module.cpp"
+    replace(p,'Value* spectral_morph_type = createBaseControl','Value* spectral_morph_type = spectral_mode_ = createBaseControl')
+    p="src/synthesis/modules/producers_module.h"
+    replace(p,'bool patchOscillatorActive(int slot) const;', '''bool patchOscillatorActive(int slot) const;
+      bool patchWarpEnabled(int slot,bool spectral) const;''')
+    p="src/synthesis/modules/producers_module.cpp"
+    replace(p,'  bool ProducersModule::patchOscillatorActive(int slot) const {','''  bool ProducersModule::patchWarpEnabled(int slot,bool spectral) const {
+    auto* osc=oscillators_[slot];
+    return spectral?osc->spectralWarpEnabled():osc->getDistortionType()!=SynthOscillator::kNone;
+  }
+  bool ProducersModule::patchOscillatorActive(int slot) const {''')
+
     # Thread the two independently summed oscillator warp banks down to the core.
     for p in ["src/synthesis/producers/synth_oscillator.h","src/synthesis/modules/dynamic_oscillator_processor.h","src/synthesis/modules/oscillator_module.h"]:
         replace(p,'float self_pitch=0.f,float self_level=0.f) {','''float self_pitch=0.f,float self_level=0.f,
                               const poly_float* wave=nullptr,float wave_depth=0.f,
-                              const poly_float* spectral=nullptr,float spectral_depth=0.f) {''')
+                              const poly_float* spectral=nullptr,float spectral_depth=0.f,
+                              float self_wave=0.f,float self_spectral=0.f) {''')
         if p.endswith("synth_oscillator.h"):
+            replace(p,'bool was_active=selfFeedbackActive();','bool was_active=selfFeedbackActive() || self_spectral_depth_!=0.f;')
+            replace(p,'if(!was_active || !selfFeedbackActive()) clearSelfFeedback();','''self_wave_depth_=self_wave;
+        self_spectral_depth_=self_spectral;
+        if(!was_active || (!selfFeedbackActive() && self_spectral==0.f)) clearSelfFeedback();''')
+            replace(p,'return self_phase_cycles_!=0.f ||','return self_wave_depth_!=0.f || self_phase_cycles_!=0.f ||')
             replace(p,'        feedback_level_=feedback_level; feedback_level_depth_=feedback_level_depth;','''        feedback_level_=feedback_level; feedback_level_depth_=feedback_level_depth;
         patch_wave_=wave; patch_wave_depth_=wave_depth;
         patch_spectral_=spectral; patch_spectral_depth_=spectral_depth;''')
             replace(p,'      const poly_float* feedback_level_=nullptr;','''      const poly_float* feedback_level_=nullptr;
       const poly_float* patch_wave_=nullptr;
       const poly_float* patch_spectral_=nullptr;
-      float patch_wave_depth_=0.f,patch_spectral_depth_=0.f;''')
+      float patch_wave_depth_=0.f,patch_spectral_depth_=0.f;
+      float self_wave_depth_=0.f,self_spectral_depth_=0.f;''')
             replace(p,'      void setDistortionValues(DistortionType distortion_type);','      void setDistortionValues(DistortionType distortion_type,int patch_sample=-1);')
         else:
-            replace(p,'feedback_level_depth,self_pitch,self_level);','feedback_level_depth,self_pitch,self_level,wave,wave_depth,spectral,spectral_depth);')
+            replace(p,'feedback_level_depth,self_pitch,self_level);','feedback_level_depth,self_pitch,self_level,wave,wave_depth,spectral,spectral_depth,self_wave,self_spectral);')
     p="src/synthesis/modules/producers_module.h"
     replace(p,'float self_pitch=0.f,float self_level=0.f);','''float self_pitch=0.f,float self_level=0.f,
                                   const poly_float* wave=nullptr,float wave_depth=0.f,
-                                  const poly_float* spectral=nullptr,float spectral_depth=0.f);''')
+                                  const poly_float* spectral=nullptr,float spectral_depth=0.f,
+                              float self_wave=0.f,float self_spectral=0.f);''')
     p="src/synthesis/modules/producers_module.cpp"
     replace(p,'float self_pitch,float self_level) {','''float self_pitch,float self_level,
                                                const poly_float* wave,float wave_depth,
-                                               const poly_float* spectral,float spectral_depth) {''')
-    replace(p,'self_cycles,level,depth,self_pitch,self_level);','self_cycles,level,depth,self_pitch,self_level,wave,wave_depth,spectral,spectral_depth);')
+                                               const poly_float* spectral,float spectral_depth,float self_wave,float self_spectral) {''')
+    replace(p,'self_cycles,level,depth,self_pitch,self_level);','self_cycles,level,depth,self_pitch,self_level,wave,wave_depth,spectral,spectral_depth,self_wave,self_spectral);')
     p="src/synthesis/producers/synth_oscillator.cpp"
+    # Spectral-only feedback retains the normal block renderer. Capture the
+    # last post-level sample, including the producer's external gain. In the
+    # sample renderer this same physical-lane history is already up to date.
+    replace(p,'      processBlend(num_samples, reset_mask);','''      processBlend(num_samples, reset_mask);
+      if(self_spectral_depth_!=0.f && num_samples>0) {
+        int last=num_samples-1;
+        poly_float jack=output(kLevelled)->buffer[last];
+        if(feedback_level_)
+          jack*=poly_float(1.f)+utils::clamp(feedback_level_[last],-1.f,1.f)*feedback_level_depth_;
+        if(!utils::isFinite(jack))
+          for(int lane=0;lane<poly_float::kSize;++lane) if(!std::isfinite(jack[lane])) jack.set(lane,0.f);
+        self_phase_history_=utils::clamp(jack,-1.f,1.f)&active_voice_mask;
+      }''')
     # Spectral warp requires FFT/table updates, not per-sample FFTs. Sample the
     # patch source at the same existing block-rate control update and preserve fade.
     replace(p,'    poly_float spectral_morph_amount = input(kSpectralMorphAmount)->at(0);','''    poly_float spectral_morph_amount = input(kSpectralMorphAmount)->at(0);
-    if(patch_spectral_ && patch_spectral_depth_!=0.f)
+    if(self_spectral_depth_!=0.f) {
+      // This runs before processOscillators handles note resets.
+      poly_float previous=self_phase_history_ & ~getResetMask(kReset) &
+          poly_float::equal(input(kActiveVoices)->at(0),1.f);
+      poly_float external=patch_spectral_?patch_spectral_[0]*patch_spectral_depth_:poly_float(0.f);
+      spectral_morph_amount=utils::clamp(spectral_morph_amount+
+          utils::clamp(external+previous*self_spectral_depth_,-1.f,1.f),0.f,1.f);
+    } else if(patch_spectral_ && patch_spectral_depth_!=0.f)
       spectral_morph_amount=utils::clamp(spectral_morph_amount+
         utils::clamp(patch_spectral_[0],-1.f,1.f)*patch_spectral_depth_,0.f,1.f);''')
     replace(p,'void SynthOscillator::setDistortionValues(DistortionType distortion_type) {','void SynthOscillator::setDistortionValues(DistortionType distortion_type,int patch_sample) {')
     replace(p,'    poly_float distortion_amount = input(kDistortionAmount)->at(0);','''    poly_float distortion_amount = input(kDistortionAmount)->at(0);
-    if(patch_sample>=0 && patch_wave_ && patch_wave_depth_!=0.f)
+    if(patch_sample>=0 && self_wave_depth_!=0.f) {
+      poly_float external=patch_wave_?patch_wave_[patch_sample]*patch_wave_depth_:poly_float(0.f);
+      distortion_amount=utils::clamp(distortion_amount+
+          utils::clamp(external+self_phase_history_*self_wave_depth_,-1.f,1.f),0.f,1.f);
+    } else if(patch_sample>=0 && patch_wave_ && patch_wave_depth_!=0.f)
       distortion_amount=utils::clamp(distortion_amount+
         utils::clamp(patch_wave_[patch_sample],-1.f,1.f)*patch_wave_depth_,0.f,1.f);''')
     replace(p,'    setDistortionValues(distortion_type, distortion_values_, kNumPolyPhase, is_spread);','''    setDistortionValues(distortion_type, distortion_values_, kNumPolyPhase, is_spread);
@@ -66,7 +118,7 @@ Rectangle<int> OscillatorSection::audioWarpBounds(bool spectral) const {
     // per-sample value is already the target at this exact sample.
     if(patch_sample>=0)
       for(int v=0;v<kNumPolyPhase;++v) last_distortion_values_[v]=distortion_values_[v];''')
-    replace(p,'    const bool feedback=selfFeedbackActive();','''    const bool wave_modulated=patch_wave_ && patch_wave_depth_!=0.f && distortion_type!=kNone;
+    replace(p,'    const bool feedback=selfFeedbackActive();','''    const bool wave_modulated=(self_wave_depth_!=0.f || (patch_wave_ && patch_wave_depth_!=0.f)) && distortion_type!=kNone;
     const bool feedback=selfFeedbackActive() || wave_modulated;''')
     replace(p,'        int n=voice_block_.start_sample;\n        // Combine delayed','''        int n=voice_block_.start_sample;
         if(wave_modulated) setDistortionValues(distortion_type,n);
@@ -75,9 +127,9 @@ Rectangle<int> OscillatorSection::audioWarpBounds(bool spectral) const {
     # active; retain the original frequency compensation for other modes.
     for idx in ['v','0']:
         replace(p,f'poly_float frequency_mult = distortion_values_[{idx}] * distortion_mult;',f'''poly_float frequency_mult = distortion_values_[{idx}] * distortion_mult;
-      if(patch_wave_ && patch_wave_depth_!=0.f && (distortion_type==kSync || distortion_type==kFormant)) {{
+      if((self_wave_depth_!=0.f || (patch_wave_ && patch_wave_depth_!=0.f)) && (distortion_type==kSync || distortion_type==kFormant)) {{
         poly_float spread=input(kUnisonDistortionSpread)->at(0);
-        poly_float upper=utils::clamp(input(kDistortionAmount)->at(0)+std::abs(patch_wave_depth_)+
+        poly_float upper=utils::clamp(input(kDistortionAmount)->at(0)+std::abs(patch_wave_depth_)+std::abs(self_wave_depth_)+
             spread*({idx}*2.f/(utils::imax(2,num_phase_updates)-1.f)),0.f,1.f);
         setDistortionValues(distortion_type,&upper,1,true);
         frequency_mult=upper*distortion_mult;
@@ -157,3 +209,7 @@ Rectangle<int> OscillatorSection::audioWarpBounds(bool spectral) const {
           std::cout<<"Warp modulation dry/zero/wave/spectral: "<<warp_dry<<", "<<warp_zero<<", "<<wave_motion<<", "<<spectral_motion<<newLine;
           std::cout<<"Modulatable oscillator warp amounts and persistence: "<<(warp_ok?"passed":"failed")<<newLine;
           ok=ok&&warp_ok;''')
+
+    test = (modular / "self_warp_test.inc").read_text(encoding="utf-8")
+    anchor = "          double warp_dry=motion();"
+    replace(p, anchor, anchor + "\n" + test)

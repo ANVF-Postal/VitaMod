@@ -1,7 +1,7 @@
 name: VitaMod fork offline Windows builds
 on:
   push:
-    branches: [main, vital-base-experiment, 'refactor/**']
+    branches: [main, vital-base-experiment, 'refactor/**', 'phase/**']
     paths:
       - 'tools/prepare-vitafork.py'
       - 'tools/modular/**'

@@ -87,11 +87,12 @@ class PatchGraph {
     if (!a || !b) return false;
     const Module* source = find(s, c.from.module);
     const Module* dest = find(s, c.to.module);
-    // Only explicitly implemented one-sample oscillator feedback parameters
+    // Only explicitly implemented delayed oscillator feedback parameters
     // may reference themselves. All other same-node and multi-node cycles fail.
     bool self=c.from.module==c.to.module;
     bool delayed_feedback=self && source->kind==Kind::Oscillator && source->scope==Scope::Voice &&
-        c.from.port=="out" && (c.to.port=="phase" || c.to.port=="pitch" || c.to.port=="level") &&
+        c.from.port=="out" && (c.to.port=="phase" || c.to.port=="pitch" || c.to.port=="level" ||
+                              c.to.port=="wave_warp" || c.to.port=="spectral_warp") &&
         a->kind==PortKind::AudioOut &&
         b->kind==PortKind::Parameter && b->audio_rate;
     if(self && !delayed_feedback) return false;
