@@ -44,3 +44,37 @@ The [upstream loader](vital-fork/src/common/load_save.cpp) reads settings, modul
 Use self-authored or appropriately licensed fixtures. Keep private user presets out of the public repository. Include Init, FM/RM, both warp families, custom wavetables, samples, nested modulation, macro assignments, stereo filters and effects tails. Include malformed input and missing assets.
 
 Compare original Vital, first import and reopened VitaMod copy under the same notes, velocities, sample rate, quality and oversampling. For deterministic patches align renders and measure residuals. For randomized patches compare pitch, envelope, spectrum and stereo behavior over repeated runs. Record listening checks and tolerances per fixture. Verify the original file is unchanged and the converted copy remains editable.
+
+## Phase 1 modulation audit
+
+This inventory covers the explicit voice patch graph. Native Vital modulation targets outside this graph retain their own behavior. Every graph parameter has four signed cable slots, including self inputs. Depth ranges from −1 to +1 and double-click resets it to zero. Zero-depth cables keep their slots. Audio sources are bounded to ±1 before scaling. With self-feedback, the renderer combines external and delayed contributions before limiting the sum.
+
+| Destination | Range or effect at full depth | Update |
+| --- | --- | --- |
+| Oscillator level | Gain multiplier 0–2 | Sample |
+| Pitch | ±12 semitones | Sample |
+| Phase | ±0.5 cycle | Sample |
+| Wave warp | Amount 0–1 | Sample |
+| Spectral warp | Amount 0–1 | Block, then native table refresh |
+| Filter cutoff | ±48 semitones, bounded to MIDI 8–136 | Sample |
+| Resonance | 0–1 | Block |
+| Drive | 0–20 dB | Block |
+| Blend | ±1, bounded to 0–2 | Block |
+| Blend transpose | ±48 semitones, bounded to 0–84 | Block |
+| Key tracking | ±1, bounded to −1–1 | Block |
+| Mix | 0–1 | Sample |
+| Formant X and Y | 0–1 each | Sample |
+| Formant transpose | ±12 semitones, bounded to −12–12 | Sample |
+| Formant resonance | 0.3–1 | Block |
+| Formant spread | ±1, bounded to −1–1 | Block |
+
+These rates describe the graph input. Individual filter models can update coefficients more slowly or omit controls. Native control-rate sources hold their value across a render block. Only oscillators accept their own output as a modulation source. The sampler is a source only.
+
+Bend, Squeeze, Sync and Formant use a centered wave knob. Vocode, Form Scale, Harmonic Scale, Inharmonic Scale and Phase Disperse use a centered spectral knob. Switching preserves normalized base and signed depth. Double-clicking the amount resets to 0.5 for centered modes and 0 for other active modes. At a base of zero, negative excursions clip. Off disables the effect and keeps the connection.
+
+### Phase 1 manual listening checks
+
+1. At low monitoring level, route OSC 1 to OUT. Choose Bend, patch its OUT back to wave warp and sweep depth through zero in both directions. Double-click the depth dial and compare with disconnecting the cable.
+2. Repeat with spectral Low Pass on a harmonically rich wavetable. Listen for slower changes. Hover each depth dial and verify the timing label.
+3. Combine both with an external cable and unison. Hold a chord while switching modes, including Off. Verify dial positions and connections survive, then save and reopen the patch in standalone and VST3.
+4. Send OSC 2 OUT to OSC 1 wave warp. Select FM from OSC 1 on OSC 2. With OSC 1 wave mode Off the route is dormant. Selecting Bend with nonzero external depth closes the loop and should mute it. Reset depth to zero to recover. Repeat with RM.

@@ -15,7 +15,8 @@
              <<(juce::Time::getMillisecondCounterHiRes()-start)<<newLine;
     return result;
   };
-  bool passed=warp_graph.connect(own_wave)&&warp_graph.connect(own_spectral)&&publish();
+  bool passed=warp_graph.connect(wave_patch)&&warp_graph.connect(spectral_patch)&&
+      warp_graph.connect(own_wave)&&warp_graph.connect(own_spectral)&&publish();
   double zero=measure("zero");
   passed=change(own_wave,.85f)&&passed;
   double wp=measure("wave +");

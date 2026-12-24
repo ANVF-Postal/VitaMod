@@ -212,4 +212,21 @@ Rectangle<int> OscillatorSection::audioWarpBounds(bool spectral) const {
 
     test = (modular / "self_warp_test.inc").read_text(encoding="utf-8")
     anchor = "          double warp_dry=motion();"
-    replace(p, anchor, anchor + "\n" + test)
+    replace(p, anchor, '''          auto warp_start=juce::Time::getMillisecondCounterHiRes();
+          double warp_dry=motion();
+          std::cout<<"Warp reference elapsed ms "<<(juce::Time::getMillisecondCounterHiRes()-warp_start)<<newLine;
+''' + test)
+
+    # Keep the feedback timing visible both on hover and while dragging.
+    p="src/interface/editor_sections/synthesis_interface.cpp"
+    anchor="void SynthesisInterface::hidePatchDepth() {"
+    replace(p,anchor,'''static String patchFeedbackLabel(const vita_mod::Cable& cable) {
+  if(cable.from.module!=cable.to.module) return {};
+  return cable.to.port=="spectral_warp"?" (previous block)":" (1-sample feedback)";
+}
+
+''' + anchor)
+    replace(p,'String feedback_label=target.cable.from.module==target.cable.to.module?" (1-sample feedback)":"";',
+            'String feedback_label=patchFeedbackLabel(target.cable);')
+    replace(p,'setTooltip(String(depth_cable_.to.port)+": "',
+            'setTooltip(String(depth_cable_.to.port)+patchFeedbackLabel(depth_cable_)+": "')
