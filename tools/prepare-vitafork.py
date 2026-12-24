@@ -10,7 +10,7 @@ import json
 import re
 import shutil
 
-from vitafork import capacity, controls, feedback, filters, rack, routing, warp
+from vitafork import capacity as pool_config, controls, feedback, filters, rack, routing, warp
 
 parser = argparse.ArgumentParser()
 parser.add_argument("source", type=Path)
@@ -4713,7 +4713,7 @@ feedback.phase_test(replace)
 rack.glance_outline(replace)
 feedback.pitch_and_level(replace)
 warp.apply(replace, modular)
-capacity.apply(write, replace, modular)
+pool_config.apply(write, replace, modular)
 
 # Distinct preset feature version: older three-oscillator builds must reject
 # newer four-wavetable states rather than indexing beyond their old arrays.
