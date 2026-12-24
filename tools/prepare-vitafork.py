@@ -5519,7 +5519,7 @@ replace(p,"void SynthesisInterface::showPatchContext(Point<int> point, std::vect
   }
   if(!menu.size()) return;
   unsigned revision=patch_revision_;
-  showPopupSelector(this,point,menu,[this,target,revision](int selection) {
+  showDualPopupSelector(this,point,getDualPopupWidth(),menu,[this,target,revision](int selection) {
     using namespace vita_mod;
     if(revision!=patch_revision_ || selection<1 || selection>kControlSources) return;
     PatchGraph graph;
