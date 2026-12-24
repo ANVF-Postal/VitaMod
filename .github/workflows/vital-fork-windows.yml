@@ -1,10 +1,11 @@
 name: VitaMod fork offline Windows builds
 on:
   push:
-    branches: [main, vital-base-experiment]
+    branches: [main, vital-base-experiment, 'refactor/**']
     paths:
       - 'tools/prepare-vitafork.py'
       - 'tools/modular/**'
+      - 'tools/vitafork/**'
       - '.github/workflows/vital-fork-windows.yml'
       - 'vital-fork/**'
   pull_request:
@@ -12,6 +13,7 @@ on:
     paths:
       - 'tools/prepare-vitafork.py'
       - 'tools/modular/**'
+      - 'tools/vitafork/**'
       - '.github/workflows/vital-fork-windows.yml'
       - 'vital-fork/**'
   workflow_dispatch:

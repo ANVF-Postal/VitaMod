@@ -8,7 +8,13 @@ VitaMod is a polyphonic modular synthesizer for Windows x64. The current instrum
 2. Download and extract `VitaMod-Fork-Windows-x64` for standalone or `VitaMod-Fork-VST3-Windows-x64` for the plugin. The matching source archive is `VitaMod-Fork-corresponding-source`.
 3. Follow the [build notes, smoke tests and roadmap](docs/Vital-fork-first-build.md).
 
-For development, edit the modular sources in `tools/modular/` and the checked transformations in `tools/prepare-vitafork.py`. Generate a fresh build tree with `python tools/prepare-vitafork.py vital-fork fork-build-source`. The [Windows workflow](.github/workflows/vital-fork-windows.yml) contains the exact build and test commands. Keep the pinned source intact.
+For development, edit the modular sources in `tools/modular/` and the source transformations in `tools/vitafork/` and `tools/prepare-vitafork.py`. Generate a fresh build tree with `python tools/prepare-vitafork.py vital-fork fork-build-source`. The [Windows workflow](.github/workflows/vital-fork-windows.yml) contains the exact build and test commands. Keep the pinned source intact.
+
+### Source preparation
+
+The entry script applies the initial edits and calls the feature modules in order. Routing, filters, control sources, the rack, oscillator feedback and warp each have a module under `tools/vitafork/`. Some edits rely on text inserted earlier, so preserve the call order and keep the anchor checks. New reusable C++ code belongs under `tools/modular/`.
+
+For a refactor, compare the contents of the corresponding source archives from both revisions, ignoring ZIP timestamps. Run the standalone rack tests and build the VST3 before merging.
 
 ## Earlier Graph Lab prototype
 
