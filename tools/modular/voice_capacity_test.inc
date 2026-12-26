@@ -122,3 +122,66 @@
   std::cout<<"Pool reorder, recall, live edits, plan bytes "<<reordered<<", "<<recalled<<", "<<clean<<", "<<sizeof(Plan)<<newLine;
   ok=ok&&migrated&&audio_ok&&recalled&&clean;
 }
+// Public automation ends at 12/6. Exercise all graph-only voices and the
+// high destination bits through the normal save, load and render path.
+{
+  using Plan=vita_mod::AudioPlan;
+  bool private_ok=!patchOnlyParameter("osc_12_level") && !patchOnlyParameter("filter_6_cutoff") &&
+      patchOnlyParameter("osc_13_level") && patchOnlyParameter("filter_8_cutoff") &&
+      !patchOnlyParameter("filter_fx_cutoff");
+  synth.loadInitPreset();
+  controls["sample_on"]->set(0.f);
+  PatchGraph extra;
+  auto out_id=extra.add(audioModule(Kind::Master));
+  auto first=extra.add(audioModule(Kind::Filter,6));
+  auto second=extra.add(audioModule(Kind::Filter,7));
+  private_ok=private_ok&&audioConnect(extra,first,second)&&audioConnect(extra,second,out_id);
+  for(int i=7;i<=8;++i) {
+    std::string p="filter_"+std::to_string(i);
+    controls[p+"_rack_present"]->set(1.f);
+    controls[p+"_on"]->set(0.f);
+    controls[p+"_model"]->set(vital::constants::kDigital);
+    controls[p+"_mix"]->set(1.f);
+    controls[p+"_cutoff"]->set(8.f);
+  }
+  std::array<ModuleId,4> ids{};
+  for(int i=13;i<=16;++i) {
+    auto p="osc_"+std::to_string(i);
+    controls[p+"_rack_present"]->set(1.f);
+    controls[p+"_on"]->set(0.f);
+    controls[p+"_level"]->set(.7f);
+    controls[p+"_random_phase"]->set(0.f);
+    ids[i-13]=extra.add(audioModule(Kind::Oscillator,i-1));
+    private_ok=private_ok&&audioConnect(extra,ids[i-13],first);
+  }
+  private_ok=private_ok&&synth.setModularAudioGraph(extra.state());
+  float dry=0;
+  for(int i=13;i<=16;++i) {
+    auto p="osc_"+std::to_string(i)+"_on";
+    controls[p]->set(1.f);
+    dry=rawNotePeak();
+    private_ok=private_ok&&dry>.001f;
+    controls[p]->set(0.f);
+  }
+  controls["osc_16_on"]->set(1.f);
+  for(int i=7;i<=8;++i) {
+    auto p="filter_"+std::to_string(i)+"_on";
+    controls[p]->set(1.f);
+    auto peak=rawNotePeak();
+    private_ok=private_ok&&peak>=0.f&&peak<dry*.7f;
+    controls[p]->set(0.f);
+  }
+  double before=motion();
+  controls["osc_13_on"]->set(1.f);
+  controls["osc_13_transpose"]->set(24.f);
+  private_ok=private_ok&&extra.disconnect(edge(ids[0],first))&&
+    extra.connect(Cable{{ids[0],"out"},{ids[3],"phase"},.85f})&&synth.setModularAudioGraph(extra.state());
+  auto saved=synth.saveToJson();
+  synth.loadInitPreset();
+  private_ok=private_ok&&synth.loadFromJson(saved)&&controls["osc_13_transpose"]->value()==24.f&&
+    controls["filter_8_cutoff"]->value()==8.f;
+  double after=motion();
+  private_ok=private_ok&&before>0&&after>0&&std::abs(after-before)>.03*before;
+  std::cout<<"Patch-only oscillators 13-16 and filters 7-8, recall, phase "<<private_ok<<", "<<dry<<", "<<before<<", "<<after<<newLine;
+  ok=ok&&private_ok;
+}

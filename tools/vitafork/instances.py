@@ -171,3 +171,61 @@ void SynthBase::clearModularAudioGraph() {''')
             '''auto* formant=batch?batch->dsp[constants::kFormant].get():getLocalProcessor(formant_filter_);
     static_cast<FormantModule*>(formant)->setPatchParameters(signals);''')
     replace(modules+'filters_module.cpp','module->setPatchParameters(signals);','module->setPatchParameters(signals,batch);')
+
+    # Preserve public automation while keeping private controls in load/save
+    # and in Vital's native modulation matrix.
+    p='src/plugin/synth_plugin.cpp'
+    replace(p,'SynthPlugin::SynthPlugin() {','#include "voice_capacity.h"\n\nSynthPlugin::SynthPlugin() {')
+    replace(p,'if (controls_.count(details->name) == 0)',
+            'if (vita_mod::patchOnlyParameter(details->name) || controls_.count(details->name) == 0)')
+    p='src/interface/editor_sections/synthesis_interface.cpp'
+    replace(p,'  for(int i=begin;i<end;++i) if(!voicePresent(i)) return i;',
+            '''  if(!patch_mode_) end=filter?kGenerators+vita_mod::kHostFilters:vita_mod::kHostOscillators;
+  for(int i=begin;i<end;++i) if(!voicePresent(i)) return i;''')
+    replace(p,'    if(!available) label+=" (FULL)";','''    if(!available) label+=patch_mode_?" (FULL)":" (ENABLE PATCHING)";
+    else if(freeVoiceSlot(i==1)>=(i==1?kGenerators+vita_mod::kHostFilters:vita_mod::kHostOscillators))
+      label+=" (PATCH ONLY)";''')
+    p='src/interface/editor_sections/filter_section.cpp'
+    replace(p,'constexpr int rows=(vital::kNumOscillators+3)/4+1;',
+            'constexpr int rows=(vita_mod::kHostOscillators+3)/4+1;')
+    replace(p,'    button->setBounds(widget_margin + (i % 4) * grid_width,',
+            '''    if(i>=vita_mod::kHostOscillators) { button->setBounds(0,0,0,0); continue; }
+    button->setBounds(widget_margin + (i % 4) * grid_width,''')
+
+    # Leave the registered port in the voice router but skip cloning the
+    # large spectral frame arrays for bindings with no legacy audio path.
+    p=modules+'dynamic_oscillator_processor.h'
+    replace(p,'    bool recycled_ = false;','    bool recycled_ = false;\n    bool port_only_=false;')
+    replace(p,'''      Processor* clone() const override { return new DynamicOscillatorProcessor(*this); }''',
+            '''      void patchOnly() { port_only_=true; }
+      DynamicOscillatorProcessor(const DynamicOscillatorProcessor& other,std::nullptr_t) :
+          Processor(other), lifetime_(other.lifetime_), port_only_(true) {}
+      Processor* clone() const override {
+        if(port_only_) return new DynamicOscillatorProcessor(*this,nullptr);
+        return new DynamicOscillatorProcessor(*this);
+      }''')
+    for call in ('init()', 'setSampleRate(rate)', 'setOversampleAmount(amount)', 'reset(mask)', 'clearSelfFeedback()'):
+        replace(p,'core()->'+call+';', 'if(core()) core()->'+call+';')
+    replace(p,'        core()->setPatchModulation(', '        if(core()) core()->setPatchModulation(')
+    replace(p,'        if (!active_) {','''        if (!core()) {
+          for(int i=0;i<numOutputs();++i) output(i)->clearBuffer();
+          return;
+        }
+        if (!active_) {''')
+    replace(modules+'producers_module.h','return oscillators_[slot]->oscillator()->clone();',
+            'return new DynamicOscillatorProcessor(*oscillators_[slot]->oscillator());')
+    p=modules+'producers_module.cpp'
+    replace(p,'      oscillators_[i]->oscillator()->setSampleOutput(',
+            '''      if(i>=vita_mod::kHostOscillators) oscillators_[i]->oscillator()->patchOnly();
+      oscillators_[i]->oscillator()->setSampleOutput(''')
+    replace(p,'nodes[i].active = module->isProcessingEnabled();',
+            'nodes[i].active = i<vita_mod::kHostOscillators && module->isProcessingEnabled();')
+
+    p='src/standalone/main.cpp'
+    replace(p,'''// Test every newly available physical slot independently.
+          for (int i = 5; i <= vital::kNumOscillators; ++i)''',
+            '''// Test every legacy binding. Private voices are tested via the graph below.
+          for (int i = 5; i <= vita_mod::kHostOscillators; ++i)''')
+    replace(p,'          float eight_peak = renderPeak();','''          for(int i=vita_mod::kHostOscillators+1;i<=vital::kNumOscillators;++i)
+            controls["osc_"+std::to_string(i)+"_rack_present"]->set(0.f);
+          float eight_peak = renderPeak();''')

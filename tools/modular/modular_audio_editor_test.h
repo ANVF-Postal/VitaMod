@@ -117,7 +117,7 @@ inline bool modularAudioEditorSelfTest() {
       GraphState state; AudioPlan plan;
       if(!convertLegacyAudio(legacy,state)||!compileAudioPlan(state,plan)) return false;
       bool f1=(dest==0||dest==2)&&a, f2=(dest==1||dest==2)&&b;
-      uint8_t expected=(f1?AudioPlan::kFilter1:0)|(f2?AudioPlan::kFilter2:0);
+      uint16_t expected=(f1?AudioPlan::kFilter1:0)|(f2?AudioPlan::kFilter2:0);
       if(!expected) expected=dest==4?AudioPlan::kMaster:AudioPlan::kEffects;
       bool reverse=legacy.serial_into_first&&a, forward=!reverse&&legacy.serial_into_second&&b;
       if(plan.generator(0)!=expected || plan.filter(0)!=(a?(forward?AudioPlan::kFilter2:AudioPlan::kEffects):0) ||
