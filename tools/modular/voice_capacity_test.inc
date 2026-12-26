@@ -171,6 +171,15 @@
     private_ok=private_ok&&peak>=0.f&&peak<dry*.7f;
     controls[p]->set(0.f);
   }
+  controls["filter_8_model"]->set(vital::constants::kComb);
+  controls["filter_8_cutoff"]->set(72.f);
+  controls["filter_8_resonance"]->set(.6f);
+  controls["filter_8_on"]->set(1.f);
+  float comb_peak=rawNotePeak();
+  controls["filter_8_on"]->set(0.f);
+  controls["filter_8_cutoff"]->set(8.f);
+  private_ok=private_ok&&comb_peak>.001f&&std::isfinite(comb_peak);
+  std::cout<<"Dynamic comb filter 8 peak "<<comb_peak<<newLine;
   double before=motion();
   controls["osc_13_on"]->set(1.f);
   controls["osc_13_transpose"]->set(24.f);

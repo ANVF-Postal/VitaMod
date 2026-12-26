@@ -229,3 +229,34 @@ void SynthBase::clearModularAudioGraph() {''')
     replace(p,'          float eight_peak = renderPeak();','''          for(int i=vita_mod::kHostOscillators+1;i<=vital::kNumOscillators;++i)
             controls["osc_"+std::to_string(i)+"_rack_present"]->set(0.f);
           float eight_peak = renderPeak();''')
+
+    # Legacy serial and parallel paths render only filters 1 and 2. For
+    # every other voice filter, keep the scheduler position and shared I/O
+    # without cloning a delay line into every dormant voice group.
+    p=modules+'filter_module.cpp'
+    replace(p,'  FilterModule::FilterModule(std::string prefix) :','''  class PatchCombPort final : public Processor {
+   public:
+    explicit PatchCombPort(const Processor& prototype) : Processor(prototype) {}
+    Processor* clone() const override { return new PatchCombPort(*this); }
+    void process(int samples) override { utils::zeroBuffer(output()->buffer,samples); }
+  };
+
+  class PatchCombPrototype final : public CombModule {
+   public:
+    Processor* clone() const override { return new PatchCombPort(*this); }
+  };
+
+  Processor* FilterModule::clonePatchModel(int model) {
+    if(model==constants::kComb) return new CombModule(*comb_filter_);
+    return modelProcessor(model)->clone();
+  }
+
+  FilterModule::FilterModule(std::string prefix) :''')
+    replace(p,'    comb_filter_ = new CombModule();','''    bool graph_only=false;
+    for(int i=3;i<=kNumFilters;++i)
+      if(prefix_=="filter_"+std::to_string(i)) graph_only=true;
+    comb_filter_ = graph_only ? new PatchCombPrototype() : new CombModule();''')
+    replace(modules+'filter_module.h','      Processor* modelProcessor(int model);',
+            '      Processor* modelProcessor(int model);\n      Processor* clonePatchModel(int model);')
+    replace(modules+'filters_module.h','return patchModule(slot)->modelProcessor(model)->clone();',
+            'return patchModule(slot)->clonePatchModel(model);')
