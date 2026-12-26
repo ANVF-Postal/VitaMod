@@ -15,11 +15,17 @@ The Windows build derives from the pinned Vital 1.0.6 snapshot. The preparation 
 
 Both warp amounts accept their own oscillator OUT. Wave uses the preceding internal post-level sample. Spectral uses the last post-level sample of the previous internal render block, masked on voice reset. Its audible response depends on the existing table refresh and crossfade. Dormant modes retain cables but skip runtime dependencies. A real FM/RM feedback cycle still mutes affected nodes until the cycle clears. Mode selectors remain unpatchable.
 
-## Phase 2 candidate (1.20.1)
+## Phase 2 candidate (1.20.2)
 
-[Voice capacity](tools/modular/voice_capacity.h) sets the prepared budget at 12 oscillators and six filters, plus the existing sampler. The rack can activate a subset. The processor pool, editor components and host parameter list still have a build-time ceiling. Check startup memory and CPU with the same patch and polyphony as v1.19.0.
+[Voice capacity](tools/modular/voice_capacity.h) separates the internal rack budget from the VST3 parameter list. Existing automation lanes keep their names and ordering. Each saved module ID resolves to a control binding. Reordering leaves that binding in place. Reusing a public binding also reuses its DAW automation lane.
 
-- Graph compilation resolves each saved module ID to its host binding. Reordering leaves the binding in place. New controls sort after the previous parameter list. A host automation lane follows its binding even if you later reuse the slot.
+| Controls | Rack access | DAW automation |
+| --- | --- | --- |
+| OSC 1–12 and Filter 1–6 | Existing slots | Existing public parameters |
+| OSC 13–16 and Filter 7–8 | Enable patching and add after filling the earlier slots | Internal controls only. Route an automated macro to the target for host control. |
+
+All slots support preset recall and internal modulation. The editor and control registry still have a build-time ceiling. The sampler retains its own binding.
+
 - Rack order uses typed entries such as `o9`, `s` and `f5`. In earlier presets, `9` still identifies the sampler and `A` through `D` identify the first four filters. Save a separate copy when testing new patches.
 - Each source has a destination mask. Each modulation target has four signed inputs. Voice dependencies use 32-bit masks. Changing the pool requires checking mask widths, host version ordering, layout and memory.
 - The editing side validates and compiles a plan before publishing it. Three preallocated buffers separate the serialized publisher and the audio reader. Intermediate edits can coalesce. The reader takes the newest snapshot at a processing boundary. The voice router still computes active dependencies during rendering because FM/RM and warp settings can change there.
@@ -37,13 +43,15 @@ An edit prepares new state synchronously on the caller that submits the graph. T
 | Load a preset with overlapping IDs | Build fresh instances for the incoming graph |
 | Preparation failure | Keep the last published graph and DSP table |
 
-There are three table slots. A rapid sequence of different full graphs can temporarily retain a rendering generation, a pending generation and one under construction. Unchanged instances are shared. Native graph-free voices remain resident, so a large patch may consume more memory than v1.20.0. Closing the editor can defer reclamation. The current resource budget limits instance counts, without measuring available RAM or enforcing a CPU threshold.
+There are three table slots. A rapid sequence of different full graphs can temporarily retain a rendering generation, a pending generation and one under construction. Unchanged instances are shared. The legacy engine retains its original 12 oscillator cores per voice group. OSC 13–16 have lightweight routing ports in the legacy path, so only graph instances allocate their per-group spectral arrays. Filters 3–8 likewise skip per-group legacy comb delay buffers. Templates, controls, wavetables and editor components still use memory for empty slots. A large patch may consume more memory than v1.20.0. Closing the editor can defer reclamation. The current resource budget limits instance counts, without measuring available RAM or enforcing a CPU threshold.
 
 Run the portable [stress test](tools/tests/instance_stress.cpp) from the repository root with a C++17 compiler.
 
 ```sh
 g++ -std=c++17 -O2 -pthread -Itools/modular tools/tests/instance_stress.cpp -o instance_stress
 ./instance_stress
+g++ -std=c++17 -Itools/modular tools/tests/voice_bindings.cpp -o voice_bindings
+./voice_bindings
 ```
 
 ### Phase 2 manual checks
@@ -53,10 +61,11 @@ g++ -std=c++17 -O2 -pthread -Itools/modular tools/tests/instance_stress.cpp -o i
 3. Add OSC 12 as a phase source and Filter 6 in series. Hold a chord during connection changes, removal and undo. Listen for clicks, stuck notes and unexpected feedback. Check standalone and VST3.
 4. Try a formant filter. Modulate X, switch to Comb, then load a different saved patch using the same binding. Check for old modulation and tails. Repeat with oversampling enabled.
 5. Compare memory after opening, filling and clearing the rack several times. Allow a render block and editor timer tick after clearing. Allocators can retain freed pages. Look for sustained growth across identical cycles.
+6. In patch mode, route OSC 16 through Filter 7 and Filter 8 to OUT, then patch OSC 13 into OSC 16 phase. Select Comb on Filter 8. Save, close and reopen. Verify the sound and cables, plus an automation lane for OSC 12. Check that the DAW lists no new direct controls for OSC 13–16 or Filter 7–8.
 
 ## Remaining migration work
 
-Decouple the number of authored modules from the fixed host binding list. Define how the DAW can automate additional instances and what happens when a binding is reused. Reduce duplicate legacy DSP storage. Measure preparation latency and peak memory at maximum polyphony before raising the budget. Check host state restoration on the audio thread separately from UI edits.
+Move the remaining fixed editor and control arrays toward on-demand allocation. Evaluate assignable automation slots for internal controls. Reduce duplicate legacy DSP storage. Measure preparation latency and peak memory at maximum polyphony before raising the budget. Check host state restoration on the audio thread separately from UI edits.
 
 Represent delayed dependencies separately from immediate ones. Never read a buffer currently being written as feedback. For wave warp, combine the delayed contribution with external inputs before bounding the amount. For spectral warp, specify the sampled history and update timing explicitly. Preserve knob positions and signed depths on algorithm changes. Keep the reset point mode-specific.
 

@@ -20,7 +20,7 @@ Enable self-feedback for the wave warp amount first. Handle spectral warp separa
 
 ## 2. Remove fixed-slot assumptions
 
-v1.20.0 expanded the host bindings to 12 oscillators and six filters. v1.20.1 gives each patch oscillator and filter its own dynamically prepared voice state. The host bindings and legacy pool still limit rack size. [Engine notes and listening checks](ARCHITECTURE.md#phase-2-candidate-1201) describe the remaining limits. Check real DAW projects and older presets before promotion.
+v1.20.0 expanded the host bindings to 12 oscillators and six filters. v1.20.1 gives each patch oscillator and filter its own dynamically prepared voice state. v1.20.2 separates the public VST3 controls from the patch budget of 16 oscillators and eight filters. Additional instances use internal controls and can be modulated via macros. [Engine notes and listening checks](ARCHITECTURE.md#phase-2-candidate-1202) describe the remaining limits. Check real DAW projects and older presets before promotion.
 
 Inventory dependencies on oscillator and filter counts across DSP, UI, automation and serialization. Separate instance identity from legacy parameter bindings. Replace packed routing limits incrementally, then implement off-thread preparation and safe plan replacement. Retain explicit resource budgets.
 
