@@ -20,9 +20,9 @@ Enable self-feedback for the wave warp amount first. Handle spectral warp separa
 
 ## 2. Remove fixed-slot assumptions
 
-v1.20.0 expanded the host bindings to 12 oscillators and six filters. v1.20.1 gives each patch oscillator and filter its own dynamically prepared voice state. v1.20.2 separates the public VST3 controls from the patch budget of 16 oscillators and eight filters. Additional instances use internal controls and can be modulated via macros. [Engine notes and listening checks](ARCHITECTURE.md#phase-2-candidate-1202) describe the remaining limits. Check real DAW projects and older presets before promotion.
+v1.21.0 is the integrated Phase 2 candidate on `phase/2-dynamic-engine`. Patch mode shares 24 places among oscillators and filters. The sampler is separate. The host retains the parameter list introduced in v1.20.0. DSP and editor panels use the lifetime rules in the [architecture notes](ARCHITECTURE.md#phase-2-candidate-1210).
 
-Inventory dependencies on oscillator and filter counts across DSP, UI, automation and serialization. Separate instance identity from legacy parameter bindings. Replace packed routing limits incrementally, then implement off-thread preparation and safe plan replacement. Retain explicit resource budgets.
+The Windows rack test exercises sparse bindings and preset recall. The portable tests cover every full-budget split and failed publication. Complete the [manual project check](ARCHITECTURE.md#phase-2-manual-checks) before promotion.
 
 **Exit check** — create, reorder, save and reload a ninth oscillator and fifth filter together. Verify independent audio and modulation, correct automation targets, bounded memory and clean edits under polyphony. Existing patches must still load.
 
