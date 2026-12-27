@@ -72,7 +72,7 @@ def apply(read, write, replace, modular):
     p="src/synthesis/modules/filters_module.h"
     replace(p,"      void processExplicit(int num_samples, const vita_mod::AudioPlan& routing);",'''      void preparePatch(int samples);
       void processPatchFilter(int slot,int samples,const poly_float* cutoff,float semitones);
-      void routePatchSignal(uint16_t destinations,const poly_float* buffer,int samples);
+      void routePatchSignal(uint32_t destinations,const poly_float* buffer,int samples);
       const poly_float* patchSignal(int slot) const;''')
     replace(p,"    protected:\n      const vita_mod::AudioPlan*",'''    protected:
       FilterModule* patchModule(int slot) const { return slot==0?filter_1_:slot==1?filter_2_:extra_filters_[slot-2]; }
@@ -100,7 +100,7 @@ def apply(read, write, replace, modular):
     auto* module=patchModule(slot);
     return module->isOn()?module->output()->buffer:patchInput(slot)->buffer;
   }
-  void FiltersModule::routePatchSignal(uint16_t destinations,const poly_float* buffer,int samples) {
+  void FiltersModule::routePatchSignal(uint32_t destinations,const poly_float* buffer,int samples) {
     using R=vita_mod::AudioPlan;
     if(!buffer) return;
     for(int i=0;i<kNumFilters;++i) if(destinations&R::filterBit(i)) {

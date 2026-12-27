@@ -6,9 +6,8 @@ import re
 def apply(write, replace, modular):
     header = (modular / "voice_capacity.h").read_text(encoding="utf-8")
     write("src/common/voice_capacity.h", header)
-    oscillators = int(re.search(r'kOscillatorCapacity\s*=\s*(\d+)', header).group(1))
-    filters = int(re.search(r'kFilterCapacity\s*=\s*(\d+)', header).group(1))
-    assert oscillators >= 9 and filters >= 5
+    oscillators = filters = int(re.search(r'kVoiceBudget\s*=\s*(\d+)',header).group(1))
+    assert 24 <= oscillators <= 30
     p = "src/common/synth_constants.h"
     replace(p, '#include "value.h"', '#include "value.h"\n#include "voice_capacity.h"')
     replace(p, 'kNumOscillators = 8;', 'kNumOscillators = vita_mod::kOscillatorCapacity;')

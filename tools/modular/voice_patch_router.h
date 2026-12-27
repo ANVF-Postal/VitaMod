@@ -31,28 +31,28 @@ class VoicePatchRouter : public SynthModule {
     };
     p->preparePatch(num_samples);
     f->preparePatch(num_samples);
-    uint32_t wave_enabled=0,spectral_enabled=0;
+    uint64_t wave_enabled=0,spectral_enabled=0;
     for(int i=0;i<R::kOscillators;++i) {
-      if(p->patchWarpEnabled(i,false)) wave_enabled|=uint32_t(1u<<i);
-      if(p->patchWarpEnabled(i,true)) spectral_enabled|=uint32_t(1u<<i);
+      if(p->patchWarpEnabled(i,false)) wave_enabled|=uint64_t(1ull<<i);
+      if(p->patchWarpEnabled(i,true)) spectral_enabled|=uint64_t(1ull<<i);
     }
     auto deps=plan.dependencies(wave_enabled,spectral_enabled);
-    uint32_t active=uint32_t(1u<<R::kOscillators);
+    uint64_t active=uint64_t(1ull<<R::kOscillators);
     // Do not render a filter with no consumer. A filter used solely as a
     // modulation source still runs, even if it has no ordinary audio route.
-    uint32_t referenced=0;
+    uint64_t referenced=0;
     for(auto d:deps) referenced|=d;
     for(int i=R::kGenerators;i<R::kSources;++i)
-      if(plan.destinations(i) || (referenced&(1u<<i))) active|=uint32_t(1u<<i);
+      if(plan.destinations(i) || (referenced&(1ull<<i))) active|=uint64_t(1ull<<i);
     for(int i=0;i<R::kOscillators;++i) if(core(i) && p->patchOscillatorActive(i)) {
-      active|=uint32_t(1u<<i);
+      active|=uint64_t(1ull<<i);
       deps[i]|=p->patchLegacyDependencies(i);
     }
     auto schedule=vita_mod::VoiceSchedule::build(deps,active);
     for(int i=0;i<R::kOscillators;++i)
-      if(!(schedule.runs&(1u<<i))) p->silencePatchOscillator(core(i),i);
+      if(!(schedule.runs&(1ull<<i))) p->silencePatchOscillator(core(i),i);
     auto signal=[&](int slot)->const poly_float* {
-      if(slot<0 || !(schedule.runs&(1u<<slot))) return nullptr;
+      if(slot<0 || !(schedule.runs&(1ull<<slot))) return nullptr;
       return slot<R::kGenerators?p->patchSignal(slot):f->patchSignal(slot-R::kGenerators);
     };
     struct ModSignal { const poly_float* buffer; float depth; };
@@ -107,8 +107,8 @@ class VoicePatchRouter : public SynthModule {
         auto pitch=modulation(plan.pitch,slot,0,true),phase=modulation(plan.phase,slot,1,true);
         auto level=modulation(plan.amplitude,slot,2,true);
         // Skip inactive inputs here too. A skipped dependency may not have rendered yet.
-        const bool wave_on=(wave_enabled&(1u<<slot))!=0;
-        const bool spectral_on=(spectral_enabled&(1u<<slot))!=0;
+        const bool wave_on=(wave_enabled&(1ull<<slot))!=0;
+        const bool spectral_on=(spectral_enabled&(1ull<<slot))!=0;
         auto wave=wave_on?modulation(plan.wave_warp,slot,3,true):ModSignal{};
         auto spectral=spectral_on?modulation(plan.spectral_warp,slot,4,true):ModSignal{};
         p->processPatchOscillator(core(slot),slot,num_samples,pitch.buffer,pitch.depth*R::kPitchDepthSemitones,

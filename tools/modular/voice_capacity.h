@@ -6,8 +6,10 @@ namespace vita_mod {
 constexpr int kHostOscillators=12;
 constexpr int kHostFilters=6;
 // Editor and engine budget. Additional controls are private preset data.
-constexpr int kOscillatorCapacity=16;
-constexpr int kFilterCapacity=8;
+constexpr int kVoiceBudget=24;
+constexpr int kOscillatorCapacity=kVoiceBudget;
+constexpr int kFilterCapacity=kVoiceBudget;
+static_assert(kVoiceBudget>=kHostOscillators+kHostFilters,"Legacy rack must fit");
 static_assert(kOscillatorCapacity>=kHostOscillators && kFilterCapacity>=kHostFilters,"Cannot drop host bindings");
 inline bool patchOnlyParameter(const std::string& name) {
   bool osc=name.compare(0,4,"osc_")==0;

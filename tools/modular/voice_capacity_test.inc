@@ -25,7 +25,7 @@
   std::cout<<"Legacy sampler, filter order and appended host parameters "<<migrated<<newLine;
   synth.loadInitPreset();
   controls["sample_on"]->set(0.f);
-  for(int i=1;i<=Plan::kOscillators;++i) {
+  for(int i=1;i<=16;++i) {
     std::string prefix="osc_"+std::to_string(i);
     controls[prefix+"_rack_present"]->set(1.f);
     controls[prefix+"_on"]->set(i==9||i==12?1.f:0.f);
@@ -33,7 +33,7 @@
     controls[prefix+"_random_phase"]->set(0.f);
   }
   controls["osc_12_transpose"]->set(24.f);
-  for(int i=1;i<=Plan::kFilters;++i) {
+  for(int i=1;i<=8;++i) {
     std::string prefix="filter_"+std::to_string(i);
     controls[prefix+"_rack_present"]->set(1.f);
     controls[prefix+"_on"]->set(0.f);
@@ -44,8 +44,8 @@
   PatchGraph pool;
   std::array<ModuleId,Plan::kOscillators> oscs{};
   std::array<ModuleId,Plan::kFilters> processors{};
-  for(int i=0;i<Plan::kOscillators;++i) oscs[i]=pool.add(audioModule(Kind::Oscillator,i));
-  for(int i=0;i<Plan::kFilters;++i) processors[i]=pool.add(audioModule(Kind::Filter,i));
+  for(int i=0;i<16;++i) oscs[i]=pool.add(audioModule(Kind::Oscillator,i));
+  for(int i=0;i<8;++i) processors[i]=pool.add(audioModule(Kind::Filter,i));
   auto master_id=pool.add(audioModule(Kind::Master));
   auto publish_pool=[&](){return synth.setModularAudioGraph(pool.state());};
   bool linked=audioConnect(pool,oscs[8],processors[4])&&audioConnect(pool,processors[4],processors[5])&&
@@ -83,7 +83,7 @@
     controls["osc_12_transpose"]->value()==24.f&&controls["filter_5_cutoff"]->value()==8.f;
   unsigned before_recall=engine->instanceBuilds();
   bool fresh_recall=synth.loadFromJson(snapshot)&&
-      engine->instanceBuilds()==before_recall+Plan::kOscillators+Plan::kFilters;
+      engine->instanceBuilds()==before_recall+24;
   std::cout<<"Fresh DSP on identical preset recall "<<fresh_recall<<newLine;
   recalled=recalled&&fresh_recall;
   engine->allSoundsOff();
@@ -193,4 +193,37 @@
   private_ok=private_ok&&before>0&&after>0&&std::abs(after-before)>.03*before;
   std::cout<<"Patch-only oscillators 13-16 and filters 7-8, recall, phase "<<private_ok<<", "<<dry<<", "<<before<<", "<<after<<newLine;
   ok=ok&&private_ok;
+}
+// Exercise the final binding of each type and a dependency above bit 31.
+{
+  synth.loadInitPreset();
+  PatchGraph sparse;
+  auto source=sparse.add(audioModule(Kind::Oscillator,kVoiceBudget-1));
+  auto high=sparse.add(audioModule(Kind::Filter,kVoiceBudget-1));
+  auto low=sparse.add(audioModule(Kind::Filter,0));
+  auto sink=sparse.add(audioModule(Kind::Master));
+  for(int i=1;i<=kVoiceBudget;++i) {
+    auto osc="osc_"+std::to_string(i);
+    auto filter="filter_"+std::to_string(i);
+    controls[osc+"_rack_present"]->set(i==kVoiceBudget?1.f:0.f);
+    controls[filter+"_rack_present"]->set(i==kVoiceBudget||i==1?1.f:0.f);
+    controls[filter+"_on"]->set(0.f);
+  }
+  controls["sample_on"]->set(0.f);
+  controls["osc_24_on"]->set(1.f);
+  controls["osc_24_level"]->set(.7f);
+  controls["filter_24_model"]->set(vital::constants::kDigital);
+  controls["filter_24_cutoff"]->set(8.f);
+  controls["filter_24_mix"]->set(1.f);
+  bool wide=audioConnect(sparse,source,high)&&audioConnect(sparse,high,low)&&
+      audioConnect(sparse,low,sink)&&synth.setModularAudioGraph(sparse.state());
+  float dry=rawNotePeak();
+  controls["filter_24_on"]->set(1.f);
+  auto snapshot=synth.saveToJson();
+  synth.loadInitPreset();
+  wide=wide&&synth.loadFromJson(snapshot);
+  float wet=rawNotePeak();
+  wide=wide&&dry>.001f&&wet>=0&&wet<dry*.7f;
+  std::cout<<"Shared budget, OSC24 to filter 24 to filter 1, recall "<<wide<<", "<<dry<<", "<<wet<<newLine;
+  ok=ok&&wide;
 }
