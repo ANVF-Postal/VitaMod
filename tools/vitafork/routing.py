@@ -40,7 +40,10 @@ def apply(read, write, replace, modular):
   void ProducersModule::preparePatch(int num_samples) {
     SynthModule::process(num_samples);
     getLocalProcessor(sampler_)->process(num_samples);
-    for(int i=0;i<kNumOutputs;++i) utils::zeroBuffer(output(i)->buffer,num_samples);
+    // Explicit routes sum into FiltersModule's own inputs. Only the
+    // legacy raw/direct summands are still read by the output stage.
+    utils::zeroBuffer(output(kRawOut)->buffer,num_samples);
+    utils::zeroBuffer(output(kDirectOut)->buffer,num_samples);
   }
   bool ProducersModule::patchOscillatorActive(int slot) const { return oscillators_[slot]->isProcessingEnabled(); }
   uint32_t ProducersModule::patchLegacyDependencies(int slot) const {

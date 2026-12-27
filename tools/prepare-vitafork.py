@@ -4336,11 +4336,10 @@ body(p, "void SynthesisInterface::refreshPatchOverlay()", '''
     if(!id || clip.getWidth()<=0 || clip.getHeight()<=0) return;
     Endpoint e=parameter.empty()?audioEndpoint(visible_patch_,id,input?PortKind::AudioIn:PortKind::AudioOut):parameterEndpoint(visible_patch_,id,parameter);
     if(!e.module) return;
-    bool visible=clip.reduced(3).contains(p);
-    Point<float> pos(float(jlimit(clip.getX()+3,std::max(clip.getX()+3,clip.getRight()-4),p.x)),
-                     float(jlimit(clip.getY()+3,std::max(clip.getY()+3,clip.getBottom()-4),p.y)));
-    int margin=radius>0?int(radius)+2:10;
-    Rectangle<int> bounds=text.isEmpty()?Rectangle<int>(p.x-margin,p.y-margin,2*margin,2*margin):text;
+    int margin=radius>0?int(std::ceil(radius))+3:11;
+    Rectangle<int> bounds=text.isEmpty()?Rectangle<int>(p.x-margin,p.y-margin,2*margin,2*margin):text.expanded(3);
+    Point<float> pos;
+    bool visible=AudioPatchOverlay::placeJack(p,clip,bounds,pos);
     bool occluded=id!=lifted_id && lifted_bounds.intersects(bounds);
     jacks.push_back({e,pos,input,visible,color,label,radius,clip,text,owner,facing,occluded});
   };
@@ -4725,7 +4724,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.21.0").replace("0x10006", "0x11500").replace("1,0,6,0", "1,21,0,0"))
+    write(p, s.replace("1.0.6", "1.21.1").replace("0x10006", "0x11501").replace("1,0,6,0", "1,21,1,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

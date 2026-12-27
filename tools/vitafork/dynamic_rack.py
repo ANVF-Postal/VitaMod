@@ -293,3 +293,13 @@ void FullInterface::setWavetableNames() {''')
   const bool previous=vita_mod::boundModule(state,spec)!=0;
   SynthSection::setValue(key,previous?1.f:0.f,dontSendNotification);
   rack_synth_->valueChangedInternal(key,previous?1.f:0.f);''')
+
+    # Dynamic filter labels are GL images. Use the same ancestor scissor
+    # as the rack viewport for Drive/Cut/Peak and Key Trk/Spread.
+    p=base+'filter_section.cpp'
+    for i in (1,2):
+        label=f'filter_label_{i}_'
+        anchor=f'  addOpenGlComponent({label}.get());'
+        replace(p,anchor,anchor+f'\n  {label}->setScissor(true);')
+    replace('src/standalone/main.cpp','#include "default_look_and_feel.h"',
+            '#include "default_look_and_feel.h"\n#include "audio_patch_overlay.h"')

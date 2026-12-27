@@ -51,7 +51,8 @@ class VoicePatchRouter : public SynthModule {
     }
     auto schedule=vita_mod::VoiceSchedule::build(deps,active);
     for(int i=0;i<R::kOscillators;++i)
-      if(!(schedule.runs&(1ull<<i))) p->silencePatchOscillator(core(i),i);
+      if((i<3 || plan.instances[i]) && !(schedule.runs&(1ull<<i)))
+        p->silencePatchOscillator(core(i),i,num_samples);
     auto signal=[&](int slot)->const poly_float* {
       if(slot<0 || !(schedule.runs&(1ull<<slot))) return nullptr;
       return slot<R::kGenerators?p->patchSignal(slot):f->patchSignal(slot-R::kGenerators);

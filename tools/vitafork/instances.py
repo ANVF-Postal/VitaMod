@@ -47,11 +47,13 @@ def apply(write, replace, modular):
     for ext in ('h','cpp'):
         p=modules+'producers_module.'+ext
         replace(p,'processPatchOscillator(int slot,int samples','processPatchOscillator(DynamicOscillatorProcessor* dsp,int slot,int samples')
-        replace(p,'silencePatchOscillator(int slot)','silencePatchOscillator(DynamicOscillatorProcessor* dsp,int slot)')
+        replace(p,'silencePatchOscillator(int slot)','silencePatchOscillator(DynamicOscillatorProcessor* dsp,int slot,int samples)')
     replace(p,'    static_cast<OscillatorModule*>(getLocalProcessor(oscillators_[slot]))->silence();',
             '''    if(dsp) dsp->clearSelfFeedback();
-    oscillators_[slot]->output(OscillatorModule::kRaw)->clearBuffer();
-    oscillators_[slot]->output(OscillatorModule::kLevelled)->clearBuffer();''')
+    // Graph reads of inactive signals return nullptr. Native FM/RM
+    // reads raw outputs directly, including when its source is absent.
+    if(slot<3) utils::zeroBuffer(oscillators_[slot]->output(OscillatorModule::kRaw)->buffer,samples);
+    if(dsp) utils::zeroBuffer(oscillators_[slot]->output(OscillatorModule::kLevelled)->buffer,samples);''')
     replace(p,'module->setPatchModulation(pitch,','dsp->setPatchModulation(pitch,')
     replace(p,'    module->process(samples);','    module->renderInstance(dsp,samples);')
 

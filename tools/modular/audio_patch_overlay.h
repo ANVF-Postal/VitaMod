@@ -21,6 +21,17 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     int facing=0; // 0 bottom, 1 left, 2 right, 3 free
     bool occluded=false;
   };
+  // Clip a socket at its true position, including the 7 px drag ring
+  // and 4 px hood. Clamp only the continuation of an off-screen cable.
+  static bool placeJack(Point<int> centre,Rectangle<int> clip,Rectangle<int> bounds,Point<float>& pos) {
+    if(clip.intersects(bounds)) {
+      pos=centre.toFloat();
+      return true;
+    }
+    pos={float(jlimit(clip.getX()+3,std::max(clip.getX()+3,clip.getRight()-4),centre.x)),
+         float(jlimit(clip.getY()+3,std::max(clip.getY()+3,clip.getBottom()-4),centre.y))};
+    return false;
+  }
   struct DepthTarget {
     vita_mod::Cable cable;
     Rectangle<int> bounds;
@@ -51,7 +62,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     return false;
   }
   bool depthTargetAt(Point<float> pos,DepthTarget& target,const vita_mod::Cable& preferred={}) const {
-    for(const auto& jack:jacks_) if(jack.visible && !jack.occluded && jack.parameter_radius>0.f &&
+    for(const auto& jack:jacks_) if(jack.visible && !jack.occluded && jack.clip.contains(pos.roundToInt()) && jack.parameter_radius>0.f &&
        (jack.parameter_text.isEmpty()?jack.position.getDistanceFrom(pos)<=jack.parameter_radius+3.f:jack.parameter_text.expanded(3).contains(pos.roundToInt())) &&
        depthTargetFor(jack.endpoint,target,jack.endpoint==preferred.to?preferred.from:vita_mod::Endpoint{})) return true;
     return false;

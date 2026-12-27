@@ -259,3 +259,26 @@
   std::cout<<"Lazy rack panels, registration and reuse "<<lazy<<", "<<registered<<", "<<stable<<newLine;
   ok=ok&&lazy&&loaded&&again&&stable;
 }
+{
+  AudioPatchOverlay overlay;
+  Rectangle<int> clip(0,0,64,32);
+  bool clipped=true;
+  for(int facing:{1,2}) for(int y:{28,32,36,45}) {
+    AudioPatchOverlay::Jack jack;
+    jack.endpoint={1,"out"};
+    jack.facing=facing;
+    jack.owner={12,y-20,24,40};
+    jack.clip=clip;
+    jack.visible=AudioPatchOverlay::placeJack({24,y},clip,{13,y-11,22,22},jack.position);
+    overlay.update({}, {jack}, {});
+    Image image(Image::ARGB,64,64,true);
+    { Graphics g(image); overlay.paintToImage(g); }
+    clipped=clipped && (jack.visible==(y<43)) && (!jack.visible || jack.position.y==float(y))
+        && (image.getPixelAt(24,30).getAlpha()!=0)==(y<43)
+        && !overlay.hitTest(24,33) && (overlay.hitTest(24,30)==(y<43));
+    for(int row=32;row<64;++row) for(int x=0;x<64;++x)
+      clipped=clipped && !image.getPixelAt(x,row).getAlpha();
+  }
+  std::cout<<"Shelf socket clipping and hit test "<<clipped<<newLine;
+  ok=ok&&clipped;
+}
