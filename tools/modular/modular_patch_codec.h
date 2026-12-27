@@ -1,6 +1,6 @@
 // VitaMod contributors. GPL-3.0-or-later.
 #pragma once
-#include "modular_patch_graph.h"
+#include "control_source_catalog.h"
 
 namespace vita_mod {
 // Versioned preset-ready codec, templated on the application's existing JSON type.
@@ -19,14 +19,20 @@ Json encodePatchGraph(const GraphState& graph) {
   for (const auto& c : graph.cables) {
     cables.push_back({{"source",c.from.module},{"source_port",c.from.port},
                       {"destination",c.to.module},{"destination_port",c.to.port},{"amount",c.amount}});
-    if(c.depth_macro) { schema=2; cables.back()["depth_macro"]=c.depth_macro; }
+    if(c.depth_source>8 && c.depth_source<=kControlSources) {
+      schema=3;
+      cables.back()["depth_source"]=controlSourceSpec(c.depth_source-1).binding;
+    } else if(c.depth_source) {
+      if(schema==1) schema=2;
+      cables.back()["depth_macro"]=c.depth_source;
+    }
   }
   return Json{{"schema",schema},{"next_id",graph.next_id},{"modules",modules},{"cables",cables}};
 }
 template<class Json>
 bool decodePatchGraph(const Json& j, PatchGraph& target) {
   try {
-    if (!j.is_object() || (j.at("schema") != 1 && j.at("schema") != 2) || !j.at("next_id").is_number_unsigned()) return false;
+    if (!j.is_object() || (j.at("schema") != 1 && j.at("schema") != 2 && j.at("schema") != 3) || !j.at("next_id").is_number_unsigned()) return false;
     const auto& modules=j.at("modules"); const auto& cables=j.at("cables");
     if (!modules.is_array() || !cables.is_array() || modules.size()>4096 || cables.size()>32768) return false;
     GraphState s;
@@ -60,10 +66,15 @@ bool decodePatchGraph(const Json& j, PatchGraph& target) {
       s.cables.push_back({{item.at("source").template get<ModuleId>(),item.at("source_port").template get<std::string>()},
         {item.at("destination").template get<ModuleId>(),item.at("destination_port").template get<std::string>()},
         item.at("amount").template get<float>()});
-      if(item.find("depth_macro")!=item.end()) {
+      if(item.find("depth_source")!=item.end()) {
+        if(j.at("schema")!=3 || item.find("depth_macro")!=item.end()) return false;
+        int slot=controlSourceIndex(item.at("depth_source").template get<std::string>());
+        if(slot<8) return false;
+        s.cables.back().depth_source=slot+1;
+      } else if(item.find("depth_macro")!=item.end()) {
         const auto& slot=item.at("depth_macro");
-        if(j.at("schema")!=2 || !slot.is_number_integer() || slot<1 || slot>8) return false;
-        s.cables.back().depth_macro=slot.template get<int>();
+        if(j.at("schema")==1 || !slot.is_number_integer() || slot<1 || slot>8) return false;
+        s.cables.back().depth_source=slot.template get<int>();
       }
     }
     return target.load(std::move(s));

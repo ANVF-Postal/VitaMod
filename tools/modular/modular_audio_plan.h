@@ -33,8 +33,8 @@ struct AudioPlan {
   struct Input {
     int16_t depth=0;
     uint8_t source=0; // one based, zero is unconnected
-    uint8_t depth_macro=0;
-    bool operator==(const Input& b) const { return depth==b.depth && source==b.source && depth_macro==b.depth_macro; }
+    uint8_t depth_source=0;
+    bool operator==(const Input& b) const { return depth==b.depth && source==b.source && depth_source==b.depth_source; }
   };
   using ModBank=std::array<std::array<Input,kModInputs>,(kOscillators>kFilters?kOscillators:kFilters)>;
   bool explicit_graph=false;
@@ -52,13 +52,13 @@ struct AudioPlan {
   }
   static void setMod(ModBank& bank,int dest,int source,float depth,int lane=0) {
     auto& input=bank[dest][lane];
-    input.depth_macro=0;
+    input.depth_source=0;
     input.depth=int16_t(std::lround(depth*2047.f));
     input.source=uint8_t(source+1);
   }
-  static bool addMod(ModBank& words,int dest,int source,float depth,int macro=0) {
+  static bool addMod(ModBank& words,int dest,int source,float depth,int scale=0) {
     for(int lane=0;lane<kModInputs;++lane) if(modSource(words,dest,lane)<0) {
-      setMod(words,dest,source,depth,lane); words[dest][lane].depth_macro=uint8_t(macro); return true;
+      setMod(words,dest,source,depth,lane); words[dest][lane].depth_source=uint8_t(scale); return true;
     }
     return false;
   }
@@ -241,7 +241,7 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
     if(binding.second.source>=0) next.instances[binding.second.source]=binding.first;
   bool fx_to_master=false;
   for(const auto& cable:state.cables) {
-    if(cable.depth_macro<0 || cable.depth_macro>8) return false;
+    if(cable.depth_source<0 || cable.depth_source>(cable.from.module==cable.to.module?8:kControlSources)) return false;
     const auto& a=bindings.at(cable.from.module);
     const auto& b=bindings.at(cable.to.module);
     AudioPlan::ModBank* modulation=nullptr;
@@ -256,12 +256,12 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
     if(modulation) {
       if(a.source<0 || a.source>=AudioPlan::kAllSources || dest<0 || dest>=int(modulation->size()) ||
          cable.from.port!=a.output || a.output.empty() ||
-         !AudioPlan::addMod(*modulation,dest,a.source,cable.amount,cable.depth_macro)) return false;
-      if(cable.depth_macro) next.control_mask|=uint64_t(1)<<(cable.depth_macro-1);
+         !AudioPlan::addMod(*modulation,dest,a.source,cable.amount,cable.depth_source)) return false;
+      if(cable.depth_source) next.control_mask|=uint64_t(1)<<(cable.depth_source-1);
       if(a.control) next.control_mask|=uint64_t(1)<<(a.source-AudioPlan::kSources);
       continue;
     }
-    if(a.control || cable.depth_macro) return false;
+    if(a.control || cable.depth_source) return false;
     if(cable.from.port!=a.output || cable.to.port!=b.input || a.output.empty() || b.input.empty() || cable.amount!=1.f) return false;
     if(cable.from.module==fx) {
       if(cable.to.module!=master) return false;

@@ -36,23 +36,26 @@ def apply(write, replace, modular):
     for(int i=0;i<int(routes.size());++i) {
       const auto& r=routes[i];
       PopupItems actions(r.label());
-      int base=32*(i+1);
+      int base=64*(i+1);
       actions.addItem(base+16,r.details());
       if(r.native_slot>=0) actions.addItem(base+16,"Edit native row");
       else {
         actions.addItem(base+10,"Depth -5%");
         actions.addItem(base+11,"Depth +5%");
         actions.addItem(base+12,"Invert "+std::to_string(int(std::round(r.cable.amount*100)))+"%");
-        actions.addItem(base+1,"Constant depth",!r.cable.depth_macro);
+        actions.addItem(base+1,"Constant depth",!r.cable.depth_source);
         for(int j=1;j<=8;++j)
-          actions.addItem(base+1+j,"Depth x Macro "+std::to_string(j),j==r.cable.depth_macro);
+          actions.addItem(base+1+j,"Depth x Macro "+std::to_string(j),j==r.cable.depth_source);
         actions.addItem(base+13,"Disconnect");
+        if(r.cable.from.module!=r.cable.to.module)
+          for(int j=9;j<=kControlSources;++j)
+            actions.addItem(base+20+j,std::string("Depth x ")+controlSourceSpec(j-1).name,j==r.cable.depth_source);
       }
       menu.addItem(actions);
     }
     if(routes.empty()) { PopupItems empty("No routes"); empty.addItem(1,"Add a cable or matrix row"); menu.addItem(empty); }
     showDualPopupSelector(this,e.getPosition(),getDualPopupWidth(),menu,[this,routes,revision](int id) {
-      int index=id/32-1;
+      int index=id/64-1;
       if(index<0 || index>=int(routes.size())) return;
       auto* parent=findParentComponentOfClass<SynthGuiInterface>();
       if(!parent) return;
@@ -67,7 +70,7 @@ def apply(write, replace, modular):
       }
       vita_mod::GraphState next;
       if(owner->modularGraphRevision()==revision && owner->getModularAudioGraph(next) &&
-         vita_mod::editRoute(next,route.cable,id%32) && owner->setModularAudioGraph(next)) parent->notifyChange();
+         vita_mod::editRoute(next,route.cable,id%64) && owner->setModularAudioGraph(next)) parent->notifyChange();
     });
     return;
   }''')
@@ -80,10 +83,13 @@ def apply(write, replace, modular):
     replace(p,'    if(selection>=20000 && size_t(selection-20000)<matches.size()) {','''    if(selection>=40000 && size_t(selection-40000)<matches.size()) {
       auto cable=matches[selection-40000];
       PopupItems options;
-      options.addItem(1,"Constant depth",!cable.depth_macro);
-      for(int i=1;i<=8;++i) options.addItem(1+i,"Depth x Macro "+std::to_string(i),i==cable.depth_macro);
+      options.addItem(1,"Constant depth",!cable.depth_source);
+      for(int i=1;i<=8;++i) options.addItem(1+i,"Depth x Macro "+std::to_string(i),i==cable.depth_source);
+      if(cable.from.module!=cable.to.module)
+        for(int i=9;i<=vita_mod::kControlSources;++i)
+          options.addItem(20+i,std::string("Depth x ")+vita_mod::controlSourceSpec(i-1).name,i==cable.depth_source);
       showPopupSelector(this,point,options,[this,revision,cable](int action) {
-        if(revision!=patch_revision_ || action<1 || action>9 || !rack_synth_ ||
+        if(revision!=patch_revision_ || action<1 || (action>9 && action<29) || !rack_synth_ ||
            rack_synth_->modularGraphRevision()!=observed_graph_revision_) return;
         auto next=visible_patch_;
         if(vita_mod::editRoute(next,cable,action)) publishPatch(next);
@@ -112,6 +118,22 @@ def apply(write, replace, modular):
               recalled.cables==scaled.cables && synth.removeModularControlSource("macro_control_1") &&
               synth.getModularAudioGraph(recalled) && recalled.cables==unified.state().cables;
             std::cout<<"Cable depth scaling and recall "<<opened<<", "<<closed<<", "<<valid<<newLine;
+            auto voiced=unified.state();
+            valid=valid && editRoute(voiced,macro_cable,48) && synth.setModularAudioGraph(voiced);
+            controls["macro_control_8"]->set(1.f);
+            controls["velocity_track"]->set(0.f);
+            engine->allSoundsOff(); engine->noteOn(60,.25f,0,0);
+            float quietKey=livePeak();
+            engine->allSoundsOff(); engine->noteOn(60,1.f,0,0);
+            float loudKey=livePeak();
+            auto voicePreset=synth.saveToJson();
+            auto bad=encodePatchGraph<json>(voiced);
+            bad["cables"][1]["depth_source"]="missing";
+            valid=valid && quietKey>.01f && loudKey>=0.f && loudKey<.001f &&
+                !decodePatchGraph(bad,reject) && synth.loadFromJson(voicePreset) &&
+                synth.getModularAudioGraph(recalled) && recalled.cables==voiced.cables &&
+                synth.setModularAudioGraph(unified.state());
+            std::cout<<"Velocity depth and recall "<<quietKey<<", "<<loudKey<<", "<<valid<<newLine;
             unified_ok=unified_ok && valid;
             engine->allSoundsOff(); engine->noteOn(60,.7f,0,0);
           }''')

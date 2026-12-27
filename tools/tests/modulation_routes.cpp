@@ -26,14 +26,21 @@ int main() {
   assert(routes[1].signal==RouteView::Signal::Control && routes[1].scope==Scope::Voice);
   assert(routes[2].rate==RouteView::Rate::Block);
   assert(compileAudioPlan(state,scaled) && !(initial==scaled));
-  assert(scaled.wave_warp[0][0].depth_macro==8 && scaled.wave_warp[0][1].depth_macro==1);
+  assert(scaled.wave_warp[0][0].depth_source==8 && scaled.wave_warp[0][1].depth_source==1);
   assert(scaled.control_mask==((1ull<<8)|(1ull<<7)|1ull));
   assert(graphHasControlSource(state,"macro_control_8"));
   assert(patch.load(state) && patch.setDepth(self.from,self.to,.75f));
-  assert(graphRoutes(patch.state())[0].cable.depth_macro==8);
-  assert(editRoute(state,routes[1].cable,13) && graphRoutes(state).size()==2);
+  assert(graphRoutes(patch.state())[0].cable.depth_source==8);
+  assert(!editRoute(state,routes[0].cable,29));
+  for(int slot=9;slot<=kControlSources;++slot) {
+    assert(editRoute(state,graphRoutes(state)[1].cable,20+slot));
+    assert(compileAudioPlan(state,scaled) && scaled.wave_warp[0][1].depth_source==slot);
+    assert(graphHasControlSource(state,controlSourceSpec(slot-1).binding));
+    assert(scaled.control_mask & (1ull<<(slot-1)));
+  }
+  assert(editRoute(state,graphRoutes(state)[1].cable,13) && graphRoutes(state).size()==2);
   assert(!graphHasControlSource(state,"macro_control_1"));
-  state.cables[0].depth_macro=1;
+  state.cables[0].depth_source=1;
   auto last=scaled;
   assert(!patch.load(state) && !compileAudioPlan(state,scaled) && last==scaled);
   std::cout<<"Route ownership, independent depths, stale edits and audio rejection passed\n";

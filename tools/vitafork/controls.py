@@ -46,8 +46,8 @@ bool SynthBase::removeModularControlSource(const std::string& binding) {
   if(!getModularAudioGraph(state)) return false;
   int slot=vita_mod::controlSourceIndex(binding);
   bool changed=false;
-  if(slot>=0 && slot<8) for(auto& c:state.cables) if(c.depth_macro==slot+1) {
-    c.depth_macro=0; changed=true;
+  if(slot>=0) for(auto& c:state.cables) if(c.depth_source==slot+1) {
+    c.depth_source=0; changed=true;
   }
   vita_mod::PatchGraph graph;
   if(!graph.load(state)) return false;

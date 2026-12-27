@@ -52,7 +52,9 @@ inline std::vector<RouteView> graphRoutes(const GraphState& graph) {
 inline bool editRoute(GraphState& graph,const Cable& match,int action) {
   for(auto it=graph.cables.begin();it!=graph.cables.end();++it) {
     if(!(*it==match) || !parameterEndpoint(graph,it->to.module,it->to.port).module) continue;
-    if(action>=1 && action<=9) it->depth_macro=action-1;
+    if(action>=29 && action<=20+kControlSources && it->from.module!=it->to.module)
+      it->depth_source=action-20;
+    else if(action>=1 && action<=9) it->depth_source=action-1;
     else if(action==10) it->amount=std::max(-1.f,it->amount-.05f);
     else if(action==11) it->amount=std::min(1.f,it->amount+.05f);
     else if(action==12) it->amount=-it->amount;

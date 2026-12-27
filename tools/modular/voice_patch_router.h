@@ -64,7 +64,8 @@ class VoicePatchRouter : public SynthModule {
       if(macro) gains[i+1]=std::max(0.f,std::min(1.f,macro->buffer[0][0]));
     }
     auto depthAt=[&](const R::ModBank& bank,int dest,int lane) {
-      return R::modDepth(bank,dest,lane)*gains[bank[dest][lane].depth_macro];
+      int scale=bank[dest][lane].depth_source;
+      return R::modDepth(bank,dest,lane)*(scale<=8 ? gains[scale] : 1.f);
     };
     auto selfDepth=[&](const R::ModBank& bank,int dest) {
       for(int i=0;i<R::kModInputs;++i) if(R::modSource(bank,dest,i)==dest) return depthAt(bank,dest,i);
@@ -78,6 +79,9 @@ class VoicePatchRouter : public SynthModule {
       const poly_float* samples[R::kModInputs]{};
       float depths[R::kModInputs]{};
       bool control_rate[R::kModInputs]{};
+      const poly_float* scales[R::kModInputs]{};
+      bool held[R::kModInputs]{};
+      bool dynamic=false;
       int count=0;
       for(int i=0;i<R::kModInputs;++i) {
         int source_id=R::modSource(bank,dest,i);
@@ -88,12 +92,35 @@ class VoicePatchRouter : public SynthModule {
         const poly_float* source=control?control->buffer:signal(source_id);
         float depth=depthAt(bank,dest,i);
         if(source && depth!=0.f) {
+          int scale=bank[dest][i].depth_source;
+          if(scale>8) {
+            const Output* gain=input(scale-1)->source;
+            if(!gain) continue;
+            scales[count]=gain->buffer;
+            held[count]=gain->isControlRate() || (gain->owner && gain->owner->isControlRate());
+            dynamic=true;
+          }
           samples[count]=source; depths[count]=depth;
           control_rate[count]=control && (control->isControlRate() || (control->owner && control->owner->isControlRate())); ++count;
         }
       }
       if(!count) return {nullptr,0.f};
-      if(oscillator_bank && selfDepth(bank,dest)!=0.f) {
+      const bool feedback=oscillator_bank && selfDepth(bank,dest)!=0.f;
+      if(dynamic) {
+        // Keep stereo and voice lanes independent. Read held controls only at zero.
+        auto* result=scratch_[scratch]->buffer;
+        for(int n=0;n<num_samples;++n) {
+          poly_float sum=0.f;
+          for(int i=0;i<count;++i) {
+            poly_float term=utils::clamp(samples[i][control_rate[i]?0:n],-1.f,1.f)*depths[i];
+            if(scales[i]) term=term*utils::clamp(scales[i][held[i]?0:n],-1.f,1.f);
+            sum+=term;
+          }
+          result[n]=feedback?sum:utils::clamp(sum,-1.f,1.f);
+        }
+        return {result,1.f};
+      }
+      if(feedback) {
         auto* result=scratch_[scratch]->buffer;
         for(int n=0;n<num_samples;++n) {
           poly_float sum=0.f;
