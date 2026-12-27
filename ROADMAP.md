@@ -38,12 +38,20 @@ Each patch modulation cable can use one of eight global macros. The engine multi
 
 The route list reads existing connections without creating any. Graph schema 2 stores macro assignments only when used. Graphs with constant depths still encode as schema 1. Keep a separate copy before saving with a newer version.
 
+### Per-voice depth control (v1.23.0)
+
+In **Matrix → Routes +**, choose a patch route, then choose a depth source in the right column. In the rack, right-click the connection and choose **Scale depth**. Long menus scroll. Choosing a group does not apply an edit.
+
+External modulation cables accept the 36 existing controls. The eight macros keep their block-rate behavior. Each of the other 28 sources scales the signed depth independently for each voice and stereo channel. For example, use velocity to increase pitch modulation as you play harder. A negative source value reverses polarity. The engine clamps the multiplier to −1 through +1 and holds block-rate sources between updates. Self-feedback still accepts the eight macros because the feedback processor takes one scalar depth per block.
+
+Presets that use these additional sources store stable control names in graph schema 3. Schema 1 and 2 remain readable. The rack test checks velocity response, depth recall and a synthetic three-wavetable native preset with a single macro-to-level route. It compares output peaks before inspecting the matrix, after inspection and after saving and reopening.
+
 ### Remaining checks
 
 - Compare a genuine imported Vital preset with a deterministic native route before and after viewing Routes and after saving and reopening. Confirm the row occurs once and the render matches. Check for missing assets separately.
 - Verify the filter labels and half-covered jacks while scrolling at different display scales. Confirm that visible jack pixels remain interactive above the shelf.
 - Profile the empty rack, one oscillator to FX and eight oscillators to FX at matched sample rate, buffer size, quality, voices and UI state. v1.21.1 reduced redundant clearing. The fixed CPU cost still needs measurement.
-- Extend depth sources beyond global macros and check per-voice behavior before declaring matrix parity complete.
+- Check per-voice scaling with simultaneous held notes. Extend the delayed feedback processor to support independent voice depths. Verify matrix parity for modulator targets.
 
 ## 4. Generalize delayed feedback
 

@@ -132,6 +132,7 @@ void SynthBase::clearModularAudioGraph() {""")
     return id && graph.connect({{id,"out"},target,.5f}) && compileAudioPlan(graph.state(),plan);
   };
   PopupItems menu;
+  menu.explicit_actions=true;
   const char* groups[]={"Macros","Envelopes","LFOs","Random generators","Performance sources"};
   const int starts[]={0,8,14,22,26,36};
   for(int group=0;group<5;++group) {

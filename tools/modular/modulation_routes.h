@@ -47,6 +47,24 @@ inline std::vector<RouteView> graphRoutes(const GraphState& graph) {
   return routes;
 }
 
+// Reading the native bank must never create a second render path.
+template<class Bank>
+inline std::vector<RouteView> allRoutes(const GraphState& state,Bank& bank,int slots) {
+    auto routes=graphRoutes(state);
+    for(int i=0;i<slots;++i) {
+      auto* c=bank.atIndex(i);
+      if(c->source_name.empty() || c->destination_name.empty()) continue;
+      RouteView r;
+      r.native_slot=i;
+      r.source=c->source_name;
+      r.target=c->destination_name;
+      r.scope=c->modulation_processor->isPolyphonicModulation()?vita_mod::Scope::Voice:vita_mod::Scope::Global;
+      if(c->modulation_processor->isControlRate()) r.rate=RouteView::Rate::Block;
+      routes.push_back(r);
+    }
+    return routes;
+}
+
 // Actions 1..9 select constant or macro scaling. Keep endpoint identity,
 // cable order and sibling depths unchanged across edits.
 inline bool editRoute(GraphState& graph,const Cable& match,int action) {

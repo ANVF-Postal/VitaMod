@@ -19,25 +19,14 @@ def apply(write, replace, modular):
     auto revision=synth->modularGraphRevision();
     GraphState state;
     synth->getModularAudioGraph(state);
-    auto routes=graphRoutes(state);
-    auto& bank=synth->getModulationBank();
-    for(int i=0;i<vital::kMaxModulationConnections;++i) {
-      auto* c=bank.atIndex(i);
-      if(c->source_name.empty() || c->destination_name.empty()) continue;
-      RouteView r;
-      r.native_slot=i;
-      r.source=c->source_name;
-      r.target=c->destination_name;
-      r.scope=c->modulation_processor->isPolyphonicModulation()?vita_mod::Scope::Voice:vita_mod::Scope::Global;
-      if(c->modulation_processor->isControlRate()) r.rate=RouteView::Rate::Block;
-      routes.push_back(r);
-    }
+    auto routes=allRoutes(state,synth->getModulationBank(),vital::kMaxModulationConnections);
     PopupItems menu;
+    menu.explicit_actions=true;
     for(int i=0;i<int(routes.size());++i) {
       const auto& r=routes[i];
       PopupItems actions(r.label());
       int base=64*(i+1);
-      actions.addItem(base+16,r.details());
+      actions.addItem(-1,r.details());
       if(r.native_slot>=0) actions.addItem(base+16,"Edit native row");
       else {
         actions.addItem(base+10,"Depth -5%");
@@ -136,4 +125,85 @@ def apply(write, replace, modular):
             std::cout<<"Velocity depth and recall "<<quietKey<<", "<<loudKey<<", "<<valid<<newLine;
             unified_ok=unified_ok && valid;
             engine->allSoundsOff(); engine->noteOn(60,.7f,0,0);
+          }''')
+    # Selecting a group must never execute its previously highlighted command.
+    # The native parameter picker still uses its existing preview behavior.
+    p="src/interface/editor_sections/synth_section.h"
+    replace(p,'struct PopupItems {','struct PopupItems {\n  bool explicit_actions=false;')
+    p="src/interface/editor_sections/popup_browser.h"
+    replace(p,'    std::unique_ptr<PopupList> left_list_;','    bool explicit_actions_=false;\n    std::unique_ptr<PopupList> left_list_;')
+    replace(p,'      left_list_->setSelections(selections);','''      explicit_actions_=selections.explicit_actions;
+      left_list_->setSelections(selections);
+      if(explicit_actions_) {
+        left_list_->resetScrollPosition();
+        if(selections.size()) left_list_->select(0);
+        return;
+      }''')
+    # A callback can open another menu on this same component.
+    replace(p,'        callback_(id);\n        setVisible(false);','''        auto action=callback_;
+        setVisible(false);
+        action(id);''')
+    replace(p,'      popup_list_->setSelections(selections);','      popup_list_->setSelections(selections);\n      popup_list_->resetScrollPosition();')
+    p="src/interface/editor_sections/popup_browser.cpp"
+    replace(p,'  int height = popup_list_->getBrowseHeight() + 2 * rounding;', '''  int height = std::min(bounds.getHeight(),std::min(popup_list_->getBrowseHeight(),
+                        16*popup_list_->getRowHeight()) + 2 * rounding);''')
+    replace(p,'  int height = left_list_->getBrowseHeight() + 2 * rounding;', '''  int rows=left_list_->getBrowseHeight();
+  if(explicit_actions_) rows=std::max(rows,12*left_list_->getRowHeight());
+  int height=std::min(bounds.getHeight(),std::min(rows,16*left_list_->getRowHeight())+2*rounding);''')
+    replace(p,'    int right_selection = right_list_->getSelected();','''    if(explicit_actions_) {
+      right_list_->setSelections(right_items);
+      right_list_->resetScrollPosition();
+      return;
+    }
+    int right_selection = right_list_->getSelected();''')
+    replace(p,'  else\n    callback_(id);','''  else if(explicit_actions_) {
+    auto action=callback_;
+    setVisible(false);
+    if(id>0) action(id);
+  }
+  else
+    callback_(id);''')
+    p="src/standalone/main.cpp"
+    replace(p,'#include "modulation_routes.h"','#include "modulation_routes.h"\n#include "modulation_connection_processor.h"')
+    replace(p,'          ok=ok&&unified_ok;', '''          ok=ok&&unified_ok;
+          {
+            // A synthetic graph-free native preset, independent of user assets.
+            synth.loadInitPreset();
+            controls["osc_1_random_phase"]->set(0.f);
+            controls["osc_1_level"]->set(.7f);
+            controls["macro_control_1"]->set(1.f);
+            auto fixture=synth.saveToJson();
+            auto& native=fixture["settings"];
+            fixture["synth_version"]="1.0.6";
+            while(native["wavetables"].size()>3) native["wavetables"].erase(native["wavetables"].size()-1);
+            native["modulations"][0]["source"]="macro_control_1";
+            native["modulations"][0]["destination"]="osc_1_level";
+            native["modulation_1_amount"]=-.25f;
+            auto renderNative=[&]() {
+              synth.processModulationChanges();
+              engine->allSoundsOff();
+              engine->noteOn(60,.7f,0,0);
+              float peak=livePeak();
+              engine->allSoundsOff();
+              return peak;
+            };
+            auto singleRoute=[&]() {
+              GraphState graph;
+              synth.getModularAudioGraph(graph);
+              auto list=allRoutes(graph,synth.getModulationBank(),vital::kMaxModulationConnections);
+              return list.size()==1 && list[0].native_slot==0 && list[0].source=="macro_control_1" &&
+                     list[0].target=="osc_1_level" && synth.getNumModulations("osc_1_level")==1;
+            };
+            float dry=renderNative();
+            bool once=synth.loadFromJson(fixture);
+            float before=renderNative();
+            once=once && singleRoute() && singleRoute();
+            float viewed=renderNative();
+            auto recalled=synth.saveToJson();
+            once=once && synth.loadFromJson(recalled);
+            float after=renderNative();
+            once=once && singleRoute() && before>.001f && dry>before*1.05f &&
+                 std::abs(before-viewed)<before*.02f && std::abs(before-after)<before*.02f;
+            std::cout<<"Native row dry, loaded, viewed, recalled "<<dry<<", "<<before<<", "<<viewed<<", "<<after<<", "<<once<<newLine;
+            ok=ok&&once;
           }''')
