@@ -70,7 +70,7 @@ inline std::vector<RouteView> allRoutes(const GraphState& state,Bank& bank,int s
 inline bool editRoute(GraphState& graph,const Cable& match,int action) {
   for(auto it=graph.cables.begin();it!=graph.cables.end();++it) {
     if(!(*it==match) || !parameterEndpoint(graph,it->to.module,it->to.port).module) continue;
-    if(action>=29 && action<=20+kControlSources && it->from.module!=it->to.module)
+    if(action>=29 && action<=20+kControlSources)
       it->depth_source=action-20;
     else if(action>=1 && action<=9) it->depth_source=action-1;
     else if(action==10) it->amount=std::max(-1.f,it->amount-.05f);

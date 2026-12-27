@@ -241,7 +241,7 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
     if(binding.second.source>=0) next.instances[binding.second.source]=binding.first;
   bool fx_to_master=false;
   for(const auto& cable:state.cables) {
-    if(cable.depth_source<0 || cable.depth_source>(cable.from.module==cable.to.module?8:kControlSources)) return false;
+    if(cable.depth_source<0 || cable.depth_source>kControlSources) return false;
     const auto& a=bindings.at(cable.from.module);
     const auto& b=bindings.at(cable.to.module);
     AudioPlan::ModBank* modulation=nullptr;

@@ -36,8 +36,7 @@ def apply(write, replace, modular):
         for(int j=1;j<=8;++j)
           actions.addItem(base+1+j,"Depth x Macro "+std::to_string(j),j==r.cable.depth_source);
         actions.addItem(base+13,"Disconnect");
-        if(r.cable.from.module!=r.cable.to.module)
-          for(int j=9;j<=kControlSources;++j)
+        for(int j=9;j<=kControlSources;++j)
             actions.addItem(base+20+j,std::string("Depth x ")+controlSourceSpec(j-1).name,j==r.cable.depth_source);
       }
       menu.addItem(actions);
@@ -74,8 +73,7 @@ def apply(write, replace, modular):
       PopupItems options;
       options.addItem(1,"Constant depth",!cable.depth_source);
       for(int i=1;i<=8;++i) options.addItem(1+i,"Depth x Macro "+std::to_string(i),i==cable.depth_source);
-      if(cable.from.module!=cable.to.module)
-        for(int i=9;i<=vita_mod::kControlSources;++i)
+      for(int i=9;i<=vita_mod::kControlSources;++i)
           options.addItem(20+i,std::string("Depth x ")+vita_mod::controlSourceSpec(i-1).name,i==cable.depth_source);
       showPopupSelector(this,point,options,[this,revision,cable](int action) {
         if(revision!=patch_revision_ || action<1 || (action>9 && action<29) || !rack_synth_ ||
@@ -207,3 +205,74 @@ def apply(write, replace, modular):
             std::cout<<"Native row dry, loaded, viewed, recalled "<<dry<<", "<<before<<", "<<viewed<<", "<<after<<", "<<once<<newLine;
             ok=ok&&once;
           }''')
+
+    # Preserve the scalar depth for feedback scheduling and conservative
+    # wavetable bounds. Apply the voice multiplier only to the delayed term.
+    p="src/synthesis/producers/synth_oscillator.h"
+    replace(p,'      void clearSelfFeedback() { self_phase_history_=0.f; }','''      struct FeedbackGain {
+        const poly_float* buffer=nullptr;
+        bool held=false;
+        poly_float apply(poly_float value,int sample) const;
+      };
+      struct FeedbackGains { FeedbackGain phase,pitch,level,wave,spectral; };
+      void setFeedbackGains(const FeedbackGains& gains) { feedback_gains_=gains; }
+      void clearSelfFeedback() { self_phase_history_=0.f; }''')
+    replace(p,'      poly_float self_phase_history_=0.f;', '      FeedbackGains feedback_gains_{};\n      poly_float self_phase_history_=0.f;')
+    p="src/synthesis/modules/dynamic_oscillator_processor.h"
+    replace(p,'      void clearSelfFeedback() { if(core()) core()->clearSelfFeedback(); }','''      void setFeedbackGains(const SynthOscillator::FeedbackGains& gains) {
+        if(core()) core()->setFeedbackGains(gains);
+      }
+      void clearSelfFeedback() { if(core()) core()->clearSelfFeedback(); }''')
+    p="src/synthesis/producers/synth_oscillator.cpp"
+    anchor='  void SynthOscillator::setDistortionValues(DistortionType distortion_type,int patch_sample) {'
+    replace(p,anchor,'''  poly_float SynthOscillator::FeedbackGain::apply(poly_float value,int sample) const {
+    if(!buffer) return value;
+    return value*utils::clamp(buffer[held?0:sample],-1.f,1.f);
+  }
+
+'''+anchor)
+    for name,term,index in [
+        ("phase","self_phase_history_*self_phase_cycles_","n"),
+        ("pitch","self_phase_history_*self_pitch_semitones_","n"),
+        ("level","self_phase_history_*self_level_depth_","n"),
+        ("wave","self_phase_history_*self_wave_depth_","patch_sample"),
+        ("spectral","previous*self_spectral_depth_","0")]:
+        replace(p,term,f"feedback_gains_.{name}.apply({term},{index})")
+    p="src/standalone/main.cpp"
+    replace(p,'          double pitch_positive=motion();','''          double pitch_positive=motion();
+          {
+            auto voiced=feedback_graph.state();
+            auto pitched=fp;
+            pitched.amount=.85f;
+            bool valid=editRoute(voiced,pitched,48) && synth.setModularAudioGraph(voiced);
+            double measured=motion();
+            auto preset=synth.saveToJson();
+            GraphState recalled;
+            valid=valid && synth.loadFromJson(preset) && synth.getModularAudioGraph(recalled) &&
+                  recalled.cables==voiced.cables;
+            double reopened=motion();
+            PatchGraph reference;
+            valid=valid && reference.load(feedback_graph.state()) &&
+                reference.setDepth(fp.from,fp.to,.85f*.7f) && synth.setModularAudioGraph(reference.state());
+            double expected=motion();
+            valid=valid && expected>0 && std::abs(measured-expected)<expected*.03 &&
+                  std::abs(reopened-expected)<expected*.03 &&
+                  std::abs(measured-pitch_positive)>expected*.01;
+            std::cout<<"Velocity feedback full, scaled, recalled, reference "<<pitch_positive<<", "<<measured<<", "<<reopened<<", "<<expected<<", "<<valid<<newLine;
+            more_feedback=more_feedback&&valid;
+          }''')
+    replace(p,'          auto more_state=synth.saveToJson();','''          {
+            auto poly=feedback_graph.state();
+            for(auto& c:poly.cables) if(c.from.module==c.to.module)
+              c.depth_source=c.to.port=="pitch"?28:(c.to.port=="phase"?15:9);
+            more_feedback=more_feedback && synth.setModularAudioGraph(poly);
+            vital::poly_float gain[2]={vital::poly_float(.25f),vital::poly_float(-.5f)};
+            gain[1].set(1,2.f);
+            gain[1].set(2,-2.f);
+            vital::SynthOscillator::FeedbackGain probe{gain,false};
+            auto sample=probe.apply(vital::poly_float(.5f),1);
+            probe.held=true;
+            auto held=probe.apply(vital::poly_float(.5f),1);
+            more_feedback=more_feedback && sample[0]==-.25f && sample[1]==.5f && sample[2]==-.5f && held[2]==.125f;
+          }
+          auto more_state=synth.saveToJson();''')

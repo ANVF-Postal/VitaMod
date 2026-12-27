@@ -31,7 +31,22 @@ int main() {
   assert(graphHasControlSource(state,"macro_control_8"));
   assert(patch.load(state) && patch.setDepth(self.from,self.to,.75f));
   assert(graphRoutes(patch.state())[0].cable.depth_source==8);
-  assert(!editRoute(state,routes[0].cable,29));
+  assert(!editRoute(state,routes[0].cable,57));
+  for(const char* key:{"pitch","phase","level","wave_warp","spectral_warp"}) {
+    PatchGraph test;
+    auto id=test.add(audioModule(Kind::Oscillator));
+    auto out=test.add(audioModule(Kind::Master));
+    assert(audioConnect(test,id,out) && test.connect({{id,"out"},{id,key},-.75f}));
+    auto copy=test.state();
+    for(int slot=9;slot<=kControlSources;++slot) {
+      assert(editRoute(copy,graphRoutes(copy)[0].cable,20+slot));
+      AudioPlan plan;
+      assert(compileAudioPlan(copy,plan) && plan.control_mask==(1ull<<(slot-1)));
+      assert(graphHasControlSource(copy,controlSourceSpec(slot-1).binding));
+    }
+    copy.cables.back().depth_source=kControlSources+1;
+    assert(!test.load(copy));
+  }
   for(int slot=9;slot<=kControlSources;++slot) {
     assert(editRoute(state,graphRoutes(state)[1].cable,20+slot));
     assert(compileAudioPlan(state,scaled) && scaled.wave_warp[0][1].depth_source==slot);

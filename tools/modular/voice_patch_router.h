@@ -67,8 +67,20 @@ class VoicePatchRouter : public SynthModule {
       int scale=bank[dest][lane].depth_source;
       return R::modDepth(bank,dest,lane)*(scale<=8 ? gains[scale] : 1.f);
     };
-    auto selfDepth=[&](const R::ModBank& bank,int dest) {
-      for(int i=0;i<R::kModInputs;++i) if(R::modSource(bank,dest,i)==dest) return depthAt(bank,dest,i);
+    auto heldControl=[](const Output* out) {
+      return out->isControlRate() || (out->owner && out->owner->isControlRate());
+    };
+    auto selfDepth=[&](const R::ModBank& bank,int dest,SynthOscillator::FeedbackGain* gain=nullptr) {
+      for(int i=0;i<R::kModInputs;++i) if(R::modSource(bank,dest,i)==dest) {
+        int scale=bank[dest][i].depth_source;
+        if(gain && scale>8) {
+          const Output* out=input(scale-1)->source;
+          if(!out) return 0.f;
+          gain->buffer=out->buffer;
+          gain->held=heldControl(out);
+        }
+        return depthAt(bank,dest,i);
+      }
       return 0.f;
     };
     struct ModSignal { const poly_float* buffer; float depth; };
@@ -97,11 +109,11 @@ class VoicePatchRouter : public SynthModule {
             const Output* gain=input(scale-1)->source;
             if(!gain) continue;
             scales[count]=gain->buffer;
-            held[count]=gain->isControlRate() || (gain->owner && gain->owner->isControlRate());
+            held[count]=heldControl(gain);
             dynamic=true;
           }
           samples[count]=source; depths[count]=depth;
-          control_rate[count]=control && (control->isControlRate() || (control->owner && control->owner->isControlRate())); ++count;
+          control_rate[count]=control && heldControl(control); ++count;
         }
       }
       if(!count) return {nullptr,0.f};
@@ -153,10 +165,20 @@ class VoicePatchRouter : public SynthModule {
         const bool spectral_on=(spectral_enabled&(1ull<<slot))!=0;
         auto wave=wave_on?modulation(plan.wave_warp,slot,3,true):ModSignal{};
         auto spectral=spectral_on?modulation(plan.spectral_warp,slot,4,true):ModSignal{};
-        p->processPatchOscillator(core(slot),slot,num_samples,pitch.buffer,pitch.depth*R::kPitchDepthSemitones,
-          phase.buffer,phase.depth*R::kPhaseDepthCycles,level.buffer,level.depth,selfDepth(plan.phase,slot)*R::kPhaseDepthCycles,
-          selfDepth(plan.pitch,slot)*R::kPitchDepthSemitones,selfDepth(plan.amplitude,slot),wave.buffer,wave.depth,spectral.buffer,spectral.depth,
-          wave_on?selfDepth(plan.wave_warp,slot):0.f,spectral_on?selfDepth(plan.spectral_warp,slot):0.f);
+        // Resolve only the current voice batch. No control buffers survive this render.
+        SynthOscillator::FeedbackGains feedback;
+        float phaseSelf=selfDepth(plan.phase,slot,&feedback.phase)*R::kPhaseDepthCycles;
+        float pitchSelf=selfDepth(plan.pitch,slot,&feedback.pitch)*R::kPitchDepthSemitones;
+        float levelSelf=selfDepth(plan.amplitude,slot,&feedback.level);
+        float waveSelf=wave_on?selfDepth(plan.wave_warp,slot,&feedback.wave):0.f;
+        float spectralSelf=spectral_on?selfDepth(plan.spectral_warp,slot,&feedback.spectral):0.f;
+        auto* dsp=core(slot);
+        const bool scaled=feedback.phase.buffer || feedback.pitch.buffer || feedback.level.buffer || feedback.wave.buffer || feedback.spectral.buffer;
+        if(scaled) dsp->setFeedbackGains(feedback);
+        p->processPatchOscillator(dsp,slot,num_samples,pitch.buffer,pitch.depth*R::kPitchDepthSemitones,
+          phase.buffer,phase.depth*R::kPhaseDepthCycles,level.buffer,level.depth,phaseSelf,
+          pitchSelf,levelSelf,wave.buffer,wave.depth,spectral.buffer,spectral.depth,waveSelf,spectralSelf);
+        if(scaled) dsp->setFeedbackGains({});
       } else if(slot>=R::kGenerators) {
         int filter=slot-R::kGenerators;
         auto cutoff=modulation(plan.cutoff,filter,0);
