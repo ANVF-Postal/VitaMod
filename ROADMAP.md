@@ -1,6 +1,6 @@
 # VitaMod development roadmap
 
-The tested baseline on `main` is v1.19.0. Phase 2 is in progress on `phase/2-dynamic-engine`. This plan puts engine work ahead of new modules. See [architecture and preset conversion](ARCHITECTURE.md) for the current constraints and [build notes](docs/Vital-fork-first-build.md) for the implementation history and manual checks.
+The baseline on `main` is v1.21.1. Phase 3 is in progress on `phase/3-unified-modulation`. This plan puts engine work ahead of new modules. See [architecture and preset conversion](ARCHITECTURE.md) for the current constraints and [build notes](docs/Vital-fork-first-build.md) for the implementation history and manual checks.
 
 ## Branches and releases
 
@@ -20,15 +20,30 @@ Enable self-feedback for the wave warp amount first. Handle spectral warp separa
 
 ## 2. Remove fixed-slot assumptions
 
-v1.21.0 is the integrated Phase 2 candidate on `phase/2-dynamic-engine`. Patch mode shares 24 places among oscillators and filters. The sampler is separate. The host retains the parameter list introduced in v1.20.0. DSP and editor panels use the lifetime rules in the [architecture notes](ARCHITECTURE.md#phase-2-candidate-1210).
+Phase 2 reached main in v1.21.1. Patch mode shares 24 places among oscillators and filters. The sampler is separate. The host retains the parameter list introduced in v1.20.0. DSP and editor panels use the lifetime rules in the [architecture notes](ARCHITECTURE.md#phase-2-candidate-1210).
 
-The Windows rack test exercises sparse bindings and preset recall. The portable tests cover every full-budget split and failed publication. Complete the [manual project check](ARCHITECTURE.md#phase-2-manual-checks) before promotion.
+The Windows rack test exercises sparse bindings and preset recall. The portable tests cover every full-budget split and failed publication. Keep the [manual project check](ARCHITECTURE.md#phase-2-manual-checks) for regression testing.
 
 **Exit check** — create, reorder, save and reload a ninth oscillator and fifth filter together. Verify independent audio and modulation, correct automation targets, bounded memory and clean edits under polyphony. Existing patches must still load.
 
 ## 3. Unify modulation
 
 Bring native and graph routes into a shared model with explicit signal types, rates and voice scope. Add matrix parity, modulator targets and independently modulatable cable depths. Verify that an imported route sounds once and appears consistently across views.
+
+### First Phase 3 build (v1.22.0)
+
+Open **Matrix → Routes +** to inspect both route types. Select a native entry to jump to its row. The native matrix still owns envelope, LFO, random and modulation amount targets. Patch entries let you adjust the signed depth, invert it, assign a macro or disconnect the cable. In patch mode, right-click a connection and choose **Scale depth** for the same macro assignment.
+
+Each patch modulation cable can use one of eight global macros. The engine multiplies its signed depth by the macro value at the start of the block. A value of zero silences that contribution. A value of one restores the dial setting. The rate in the patch menu describes the target. Slower control sources hold their sample. Audio connections to filters and outputs retain unity gain. Removing a macro restores constant depth on affected routes.
+
+The route list reads existing connections without creating any. Graph schema 2 stores macro assignments only when used. Graphs with constant depths still encode as schema 1. Keep a separate copy before saving with a newer version.
+
+### Remaining checks
+
+- Compare a genuine imported Vital preset with a deterministic native route before and after viewing Routes and after saving and reopening. Confirm the row occurs once and the render matches. Check for missing assets separately.
+- Verify the filter labels and half-covered jacks while scrolling at different display scales. Confirm that visible jack pixels remain interactive above the shelf.
+- Profile the empty rack, one oscillator to FX and eight oscillators to FX at matched sample rate, buffer size, quality, voices and UI state. v1.21.1 reduced redundant clearing. The fixed CPU cost still needs measurement.
+- Extend depth sources beyond global macros and check per-voice behavior before declaring matrix parity complete.
 
 ## 4. Generalize delayed feedback
 
