@@ -94,6 +94,19 @@ struct AudioPlan {
     }
     return result;
   }
+  // Precompute the fixed part once per edit. Native warp mode switches
+  // still take effect in the current block without rebuilding the graph.
+  std::array<uint64_t,kSources> fixed_dependencies{};
+  std::array<uint64_t,kSources> renderDependencies(uint64_t wave,uint64_t spectral) const {
+    auto deps=fixed_dependencies;
+    for(int i=0;i<kOscillators;++i) {
+      if(!instances[i]) continue;
+      auto bit=1ull<<i;
+      if(wave&bit) deps[i]|=modDependencies(wave_warp,i)&~bit;
+      if(spectral&bit) deps[i]|=modDependencies(spectral_warp,i)&~bit;
+    }
+    return deps;
+  }
   // Both signal routes and parameter modulation are dependencies.
   std::array<uint64_t,kSources> dependencies(uint64_t wave_enabled=~0ull,
                                              uint64_t spectral_enabled=~0ull) const {
@@ -268,6 +281,7 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
     for(int j=0;j<AudioPlan::kFilters;++j) if(next.filter(i)&AudioPlan::filterBit(j)) --indegree[j];
   }
   if(VoiceSchedule::build(next.dependencies(),uint64_t((1ull<<AudioPlan::kSources)-1)).count!=AudioPlan::kSources) return false;
+  next.fixed_dependencies=next.dependencies(0,0);
   result=next; return true;
 }
 } // namespace vita_mod

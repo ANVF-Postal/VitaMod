@@ -33,10 +33,11 @@ class VoicePatchRouter : public SynthModule {
     f->preparePatch(num_samples);
     uint64_t wave_enabled=0,spectral_enabled=0;
     for(int i=0;i<R::kOscillators;++i) {
+      if(!plan.instances[i]) continue;
       if(p->patchWarpEnabled(i,false)) wave_enabled|=uint64_t(1ull<<i);
       if(p->patchWarpEnabled(i,true)) spectral_enabled|=uint64_t(1ull<<i);
     }
-    auto deps=plan.dependencies(wave_enabled,spectral_enabled);
+    auto deps=plan.renderDependencies(wave_enabled,spectral_enabled);
     uint64_t active=uint64_t(1ull<<R::kOscillators);
     // Do not render a filter with no consumer. A filter used solely as a
     // modulation source still runs, even if it has no ordinary audio route.

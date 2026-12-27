@@ -227,3 +227,35 @@
   std::cout<<"Shared budget, OSC24 to filter 24 to filter 1, recall "<<wide<<", "<<dry<<", "<<wet<<newLine;
   ok=ok&&wide;
 }
+{
+  struct RackWindowTest final : Component, SynthGuiInterface {
+    explicit RackWindowTest(SynthBase* base) : SynthGuiInterface(base) {
+      setLookAndFeel(DefaultLookAndFeel::instance());
+      addAndMakeVisible(getGui());
+      getGui()->setSize(1100,720);
+    }
+    ~RackWindowTest() override { gui_.reset(); setLookAndFeel(nullptr); }
+  };
+  auto high_patch=synth.saveToJson();
+  synth.loadInitPreset();
+  auto component=std::make_unique<RackWindowTest>(&synth);
+  auto* ui=component->getGui();
+  auto initial=ui->getAllSliders();
+  bool lazy=initial.count("osc_1_level") && !initial.count("osc_24_level") &&
+            !initial.count("filter_24_cutoff");
+  bool loaded=synth.loadFromJson(high_patch);
+  component->updateFullGui();
+  auto expanded=ui->getAllSliders();
+  bool registered=expanded.count("osc_24_level") && expanded.count("filter_24_cutoff");
+  if(registered) {
+    ui->showWavetableEditSection(23);
+    ui->showWavetableEditSection(-1);
+  }
+  synth.loadInitPreset();
+  component->updateFullGui();
+  bool again=synth.loadFromJson(high_patch);
+  component->updateFullGui();
+  bool stable=registered && ui->getAllSliders().at("osc_24_level")==expanded.at("osc_24_level");
+  std::cout<<"Lazy rack panels, registration and reuse "<<lazy<<", "<<registered<<", "<<stable<<newLine;
+  ok=ok&&lazy&&loaded&&again&&stable;
+}

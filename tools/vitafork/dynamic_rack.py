@@ -277,3 +277,19 @@ void FullInterface::setWavetableNames() {''')
     replace(p,'return wavetable_edits_[index]->getLastBrowsedWavetable();','return creators_[index]?creators_[index]->getLastFileLoaded():std::string();')
     replace(p,'return wavetable_edits_[index]->getName();','return creators_[index]?creators_[index]->getName():std::string();')
     replace(p,'  if (wavetable_edits_[index])','  if (ensureWaveEditor(index))',6)
+
+    # The standalone regression creates a real component hierarchy without
+    # requesting a desktop window or an audio device.
+    p='src/standalone/main.cpp'
+    replace(p,'#include "full_interface.h"', '''#include "full_interface.h"
+#include "synth_gui_interface.h"
+#include "default_look_and_feel.h"''')
+    # Keep the rack toggle in sync when an edit cannot be prepared.
+    p=base+'synthesis_interface.cpp'
+    replace(p,'''  if(vita_mod::editAudioSlot(graph,spec,present,changed) && changed)
+    publishPatch(graph.state());''','''  if(vita_mod::editAudioSlot(graph,spec,present,changed) &&
+     (!changed || publishPatch(graph.state()))) return;
+  const std::string key=spec.host_binding+"_rack_present";
+  const bool previous=vita_mod::boundModule(state,spec)!=0;
+  SynthSection::setValue(key,previous?1.f:0.f,dontSendNotification);
+  rack_synth_->valueChangedInternal(key,previous?1.f:0.f);''')

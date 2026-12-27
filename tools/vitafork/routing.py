@@ -84,6 +84,7 @@ def apply(read, write, replace, modular):
     b=s.index("  void FiltersModule::process(int num_samples)",a)
     s=s[:a]+'''  void FiltersModule::preparePatch(int samples) {
     for(int i=0;i<kNumFilters;++i) {
+      if(!audio_routing_->instances[vita_mod::AudioPlan::kGenerators+i]) continue;
       auto* in=patchInput(i);
       in->buffer=in->owned_buffer.get();
       utils::zeroBuffer(in->buffer,samples);

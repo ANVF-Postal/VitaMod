@@ -35,6 +35,7 @@ for(int count=0;count<=kVoiceBudget;count++) {
     assert(id && audioConnect(rack,id,sink));
   }
   assert(compileAudioPlan(rack.state(),plan));
+  assert(plan.renderDependencies(~0ull,~0ull)==plan.dependencies());
   auto original=plan;
   assert(rack.add(audioModule(count?Kind::Filter:Kind::Oscillator,0)));
   assert(!compileAudioPlan(rack.state(),plan) && original==plan);
