@@ -276,3 +276,11 @@ def apply(write, replace, modular):
             more_feedback=more_feedback && sample[0]==-.25f && sample[1]==.5f && sample[2]==-.5f && held[2]==.125f;
           }
           auto more_state=synth.saveToJson();''')
+    # Direct writes bypass the host callback. Apply the same oversampling
+    # setting before measuring as LoadSave applies during preset recall.
+    replace(p,'          PatchGraph feedback_graph;', '''          synth.checkOversampling();
+          PatchGraph feedback_graph;''')
+    replace(p,'          controls["oversampling"]->set(1.f);\n          engine->allSoundsOff(); engine->noteOn(60,.7f,0,0); engine->noteOn(67,.6f,0,0);\n          float combined_peak=livePeak();','''          controls["oversampling"]->set(1.f);
+          synth.checkOversampling();
+          engine->allSoundsOff(); engine->noteOn(60,.7f,0,0); engine->noteOn(67,.6f,0,0);
+          float combined_peak=livePeak();''')

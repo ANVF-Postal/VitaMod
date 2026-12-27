@@ -6,7 +6,7 @@ The baseline on `main` is v1.21.1. Phase 3 is in progress on `phase/3-unified-mo
 
 Keep `main` playable. Work on one integration branch per major phase, starting with `phase/1-modulation`. Use commits for individual changes. Run the Windows builds and automated rack checks on that branch, then test the complete phase in standalone and VST3 before promotion. Start the next phase from the verified result. Keep the original experiment branch for reference.
 
-## Before changing the engine
+## Preset checks during engine development
 
 - Establish an original Vital preset baseline, starting with genuine Vital 1.0.6 exports made for testing. Keep previous VitaMod presets as a separate regression set.
 - Record reproducible renders, control values, routing, asset loading and CPU use. Test the original loader before deciding which conversions need new code.
@@ -42,16 +42,22 @@ The route list reads existing connections without creating any. Graph schema 2 s
 
 In **Matrix → Routes +**, choose a patch route, then choose a depth source in the right column. In the rack, right-click the connection and choose **Scale depth**. Long menus scroll. Choosing a group does not apply an edit.
 
-External modulation cables accept the 36 existing controls. The eight macros keep their block-rate behavior. Each of the other 28 sources scales the signed depth independently for each voice and stereo channel. For example, use velocity to increase pitch modulation as you play harder. A negative source value reverses polarity. The engine clamps the multiplier to −1 through +1 and holds block-rate sources between updates. Self-feedback still accepts the eight macros because the feedback processor takes one scalar depth per block.
+External modulation cables accept the 36 existing controls. The eight macros keep their block-rate behavior. Each of the other 28 sources scales the signed depth independently for each voice and stereo channel. For example, use velocity to increase pitch modulation as you play harder. A negative source value reverses polarity. The engine clamps the multiplier to −1 through +1 and holds block-rate sources between updates. In v1.23.0, self-feedback was limited to the eight macros.
 
 Presets that use these additional sources store stable control names in graph schema 3. Schema 1 and 2 remain readable. The rack test checks velocity response, depth recall and a synthetic three-wavetable native preset with a single macro-to-level route. It compares output peaks before inspecting the matrix, after inspection and after saving and reopening.
+
+### Per-voice oscillator feedback (v1.24.0)
+
+Patch an oscillator output to its own pitch, phase, level, wave warp amount or spectral warp amount. Use **Scale depth** to assign any of the 36 control sources. For example, set pitch feedback to a modest positive depth, select velocity and hold two notes struck at different velocities. Each note scales its own feedback. The warp algorithm selectors stay unpatchable.
+
+This uses the existing schema 3 control bindings. Keep the synthetic native preset and previous VitaMod recall tests running during engine changes. Collect genuine Vital exports when available. Phase 5 covers conversion reporting and broader migration work.
 
 ### Remaining checks
 
 - Compare a genuine imported Vital preset with a deterministic native route before and after viewing Routes and after saving and reopening. Confirm the row occurs once and the render matches. Check for missing assets separately.
 - Verify the filter labels and half-covered jacks while scrolling at different display scales. Confirm that visible jack pixels remain interactive above the shelf.
 - Profile the empty rack, one oscillator to FX and eight oscillators to FX at matched sample rate, buffer size, quality, voices and UI state. v1.21.1 reduced redundant clearing. The fixed CPU cost still needs measurement.
-- Check per-voice scaling with simultaneous held notes. Extend the delayed feedback processor to support independent voice depths. Verify matrix parity for modulator targets.
+- Listen for cross-voice leakage during voice steals and held notes. Verify matrix parity for modulator targets, including modulation amounts.
 
 ## 4. Generalize delayed feedback
 

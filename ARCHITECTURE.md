@@ -66,6 +66,14 @@ For a single end-to-end check, open a copy of an older project with automation, 
 
 The automated tests cover graph validation, processor ownership, DSP and component registration. They cannot assess GPU rendering, audible glitches or DAW automation recall. Measure peak memory, CPU and edit latency with real projects before changing the budget.
 
+## Phase 3 feedback depth (1.24.0)
+
+The graph keeps the signed base depth and the optional control source separate. The router passes the current voice group’s control buffers to the oscillator during rendering and clears those references afterwards. Macros use the existing global block value. Other sources retain their stereo and voice lanes. A held control reads its first sample. A sample-rate control follows the oscillator sample index.
+
+Pitch, phase, level and wave warp multiply the preceding post-level sample by the signed depth and bounded control value. Spectral warp samples its control at the start of the block and uses the preceding block’s final post-level sample. External and delayed contributions are summed before applying the target limits. The base depth remains the conservative bound for wavetable selection, so a multiplier crossing zero does not change the render schedule or clear history.
+
+Schema 3 already stores these named bindings. Older versions that restrict oscillator feedback to macros cannot use the new assignments. Keep separate preset copies for older builds.
+
 ## Remaining migration work
 
 Consider assignable host parameters for internal controls, reducing duplicate legacy storage, and moving expensive UI preparation to a dedicated worker. The current engine still uses bounded control and routing arrays. Host state restore follows the original suspend-and-load path.
