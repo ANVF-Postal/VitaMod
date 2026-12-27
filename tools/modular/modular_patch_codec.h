@@ -15,15 +15,18 @@ Json encodePatchGraph(const GraphState& graph) {
     modules.push_back({{"id",m.id},{"kind",static_cast<int>(m.kind)},{"scope",static_cast<int>(m.scope)},
         {"name",m.name},{"rack",m.rack},{"host_binding",m.host_binding},{"ports",ports}});
   }
-  for (const auto& c : graph.cables)
+  int schema=1;
+  for (const auto& c : graph.cables) {
     cables.push_back({{"source",c.from.module},{"source_port",c.from.port},
                       {"destination",c.to.module},{"destination_port",c.to.port},{"amount",c.amount}});
-  return Json{{"schema",1},{"next_id",graph.next_id},{"modules",modules},{"cables",cables}};
+    if(c.depth_macro) { schema=2; cables.back()["depth_macro"]=c.depth_macro; }
+  }
+  return Json{{"schema",schema},{"next_id",graph.next_id},{"modules",modules},{"cables",cables}};
 }
 template<class Json>
 bool decodePatchGraph(const Json& j, PatchGraph& target) {
   try {
-    if (!j.is_object() || j.at("schema") != 1 || !j.at("next_id").is_number_unsigned()) return false;
+    if (!j.is_object() || (j.at("schema") != 1 && j.at("schema") != 2) || !j.at("next_id").is_number_unsigned()) return false;
     const auto& modules=j.at("modules"); const auto& cables=j.at("cables");
     if (!modules.is_array() || !cables.is_array() || modules.size()>4096 || cables.size()>32768) return false;
     GraphState s;
@@ -57,6 +60,11 @@ bool decodePatchGraph(const Json& j, PatchGraph& target) {
       s.cables.push_back({{item.at("source").template get<ModuleId>(),item.at("source_port").template get<std::string>()},
         {item.at("destination").template get<ModuleId>(),item.at("destination_port").template get<std::string>()},
         item.at("amount").template get<float>()});
+      if(item.find("depth_macro")!=item.end()) {
+        const auto& slot=item.at("depth_macro");
+        if(j.at("schema")!=2 || !slot.is_number_integer() || slot<1 || slot>8) return false;
+        s.cables.back().depth_macro=slot.template get<int>();
+      }
     }
     return target.load(std::move(s));
   } catch (const typename Json::exception&) {

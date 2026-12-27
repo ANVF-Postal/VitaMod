@@ -57,6 +57,19 @@ class VoicePatchRouter : public SynthModule {
       if(slot<0 || !(schedule.runs&(1ull<<slot))) return nullptr;
       return slot<R::kGenerators?p->patchSignal(slot):f->patchSignal(slot-R::kGenerators);
     };
+    // Macros are global. Sample once per block even for delayed self paths.
+    float gains[9]={1.f};
+    for(int i=0;i<8;++i) if(plan.control_mask & (uint64_t(1)<<i)) {
+      const Output* macro=input(i)->source;
+      if(macro) gains[i+1]=std::max(0.f,std::min(1.f,macro->buffer[0][0]));
+    }
+    auto depthAt=[&](const R::ModBank& bank,int dest,int lane) {
+      return R::modDepth(bank,dest,lane)*gains[bank[dest][lane].depth_macro];
+    };
+    auto selfDepth=[&](const R::ModBank& bank,int dest) {
+      for(int i=0;i<R::kModInputs;++i) if(R::modSource(bank,dest,i)==dest) return depthAt(bank,dest,i);
+      return 0.f;
+    };
     struct ModSignal { const poly_float* buffer; float depth; };
     // Single-cable paths preserve their exact previous math (including the
     // oscillator's conservative wavetable-bin choice); fan-in sums individual
@@ -73,14 +86,14 @@ class VoicePatchRouter : public SynthModule {
         if(oscillator_bank && source_id==dest) continue;
         const Output* control=source_id>=R::kSources?input(source_id-R::kSources)->source:nullptr;
         const poly_float* source=control?control->buffer:signal(source_id);
-        float depth=R::modDepth(bank,dest,i);
+        float depth=depthAt(bank,dest,i);
         if(source && depth!=0.f) {
           samples[count]=source; depths[count]=depth;
           control_rate[count]=control && (control->isControlRate() || (control->owner && control->owner->isControlRate())); ++count;
         }
       }
       if(!count) return {nullptr,0.f};
-      if(oscillator_bank && R::selfDepth(bank,dest)!=0.f) {
+      if(oscillator_bank && selfDepth(bank,dest)!=0.f) {
         auto* result=scratch_[scratch]->buffer;
         for(int n=0;n<num_samples;++n) {
           poly_float sum=0.f;
@@ -114,9 +127,9 @@ class VoicePatchRouter : public SynthModule {
         auto wave=wave_on?modulation(plan.wave_warp,slot,3,true):ModSignal{};
         auto spectral=spectral_on?modulation(plan.spectral_warp,slot,4,true):ModSignal{};
         p->processPatchOscillator(core(slot),slot,num_samples,pitch.buffer,pitch.depth*R::kPitchDepthSemitones,
-          phase.buffer,phase.depth*R::kPhaseDepthCycles,level.buffer,level.depth,plan.selfPhaseDepth(slot)*R::kPhaseDepthCycles,
-          plan.selfPitchDepth(slot)*R::kPitchDepthSemitones,plan.selfLevelDepth(slot),wave.buffer,wave.depth,spectral.buffer,spectral.depth,
-          wave_on?R::selfDepth(plan.wave_warp,slot):0.f,spectral_on?R::selfDepth(plan.spectral_warp,slot):0.f);
+          phase.buffer,phase.depth*R::kPhaseDepthCycles,level.buffer,level.depth,selfDepth(plan.phase,slot)*R::kPhaseDepthCycles,
+          selfDepth(plan.pitch,slot)*R::kPitchDepthSemitones,selfDepth(plan.amplitude,slot),wave.buffer,wave.depth,spectral.buffer,spectral.depth,
+          wave_on?selfDepth(plan.wave_warp,slot):0.f,spectral_on?selfDepth(plan.spectral_warp,slot):0.f);
       } else if(slot>=R::kGenerators) {
         int filter=slot-R::kGenerators;
         auto cutoff=modulation(plan.cutoff,filter,0);

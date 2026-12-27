@@ -42,7 +42,8 @@ struct Endpoint {
 struct Cable {
   Endpoint from, to;
   float amount = 1.0f; // signed depth for modulation; unity for audio connections
-  bool operator==(const Cable& b) const { return from == b.from && to == b.to && amount == b.amount; }
+  int depth_macro = 0; // 0 = constant, 1..8 = global macro at block start
+  bool operator==(const Cable& b) const { return from == b.from && to == b.to && amount == b.amount && depth_macro == b.depth_macro; }
 };
 struct GraphState {
   std::vector<Module> modules; // order is presentation only
@@ -106,6 +107,7 @@ class PatchGraph {
     // Voice-to-global modulation needs an explicit voice-reduction rule.
     if (modulation && source->scope == Scope::Voice && dest->scope == Scope::Global)
       return false;
+    if (c.depth_macro < 0 || c.depth_macro > 8 || (audio_route && c.depth_macro)) return false;
     if (audio_route ? c.amount != 1.0f : !(c.amount >= -1.0f && c.amount <= 1.0f)) return false;
     for (const auto& edge : s.cables)
       if (edge.from == c.from && edge.to == c.to) return false;

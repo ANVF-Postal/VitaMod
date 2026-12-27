@@ -43,6 +43,8 @@ inline bool isControlSourceModule(const Module& m) {
     m.ports.size()==1 && m.ports[0].key=="out" && m.ports[0].kind==PortKind::ControlOut;
 }
 inline bool graphHasControlSource(const GraphState& s,const std::string& binding) {
+  int slot=controlSourceIndex(binding);
+  if(slot>=0 && slot<8) for(const auto& c:s.cables) if(c.depth_macro==slot+1) return true;
   for(const auto& m:s.modules) if(m.host_binding==binding && isControlSourceModule(m))
     for(const auto& c:s.cables) if(c.from.module==m.id) return true;
   return false;

@@ -44,11 +44,16 @@ def apply(write, replace, modular):
 bool SynthBase::removeModularControlSource(const std::string& binding) {
   vita_mod::GraphState state;
   if(!getModularAudioGraph(state)) return false;
+  int slot=vita_mod::controlSourceIndex(binding);
+  bool changed=false;
+  if(slot>=0 && slot<8) for(auto& c:state.cables) if(c.depth_macro==slot+1) {
+    c.depth_macro=0; changed=true;
+  }
   vita_mod::PatchGraph graph;
   if(!graph.load(state)) return false;
   for(const auto& m:state.modules) if(m.host_binding==binding && vita_mod::isControlSourceModule(m))
     return graph.erase(m.id)==vita_mod::EditResult::Changed && setModularAudioGraph(graph.state());
-  return false;
+  return changed && setModularAudioGraph(state);
 }
 void SynthBase::clearModularAudioGraph() {""")
     p="src/synthesis/modules/synth_voice_handler.h"
