@@ -16,6 +16,33 @@ int main() {
   assert(audioConnect(patch,osc,filter) && audioConnect(patch,filter,output));
   assert(patch.connect(self) && patch.connect(other) && patch.connect(drive));
   auto state=patch.state();
+  {
+    auto matrix=state;
+    Endpoint pitch{osc,"pitch"};
+    auto sources=routeChoices(matrix,{},pitch,false);
+    assert(sources.size()==1+kControlSources); // self plus controls, no instantaneous filter return
+    for(auto& source:sources) assert(source.source.module!=filter);
+    assert(applyRouteChoice(matrix,{},{"LFO",{},pitch,14}));
+    auto added=matrix.cables.back();
+    assert(added.amount==.5f && graphHasControlSource(matrix,"lfo_1"));
+    assert(editRoute(matrix,added,48));
+    assert(editRoute(matrix,matrix.cables.back(),12));
+    added=matrix.cables.back();
+    assert(applyRouteChoice(matrix,added,{"OSC",{osc,"out"},pitch}));
+    assert(!applyRouteChoice(matrix,added,{"stale",{},pitch,4}));
+    auto moved=matrix.cables.back();
+    assert(moved.depth_source==28 && moved.amount==-.5f);
+    auto targets=routeChoices(matrix,moved,{},true);
+    for(auto& choice:targets) assert(!(choice.target==self.to) && !(choice.target==pitch));
+    assert(applyRouteChoice(matrix,moved,{"Cutoff",moved.from,{filter,"cutoff"}}));
+    auto before=matrix.cables;
+    assert(!applyRouteChoice(matrix,matrix.cables.back(),{"Return",{filter,"out"},pitch}));
+    assert(!applyRouteChoice(matrix,{},{"Selector",{osc,"out"},{osc,"distortion_type"}}));
+    assert(before==matrix.cables);
+    for(int i=0;i<4;++i) assert(applyRouteChoice(matrix,{},{"macro",{},pitch,i}));
+    assert(routeChoices(matrix,{},pitch,false).empty());
+    assert(!applyRouteChoice(matrix,{},{"overflow",{},pitch,4}));
+  }
   AudioPlan initial,scaled;
   assert(compileAudioPlan(state,initial));
   assert(editRoute(state,self,9) && editRoute(state,other,2));

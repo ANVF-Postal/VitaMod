@@ -29,6 +29,11 @@ def apply(write, replace, modular):
       actions.addItem(-1,r.details());
       if(r.native_slot>=0) actions.addItem(base+16,"Edit native row");
       else {
+        actions.addItem(base+18,"Change source");
+        actions.addItem(base+19,"Change destination");
+        actions.addItem(base+14,"Depth -1%");
+        actions.addItem(base+15,"Depth +1%");
+        actions.addItem(base+17,"Set depth to zero");
         actions.addItem(base+10,"Depth -5%");
         actions.addItem(base+11,"Depth +5%");
         actions.addItem(base+12,"Invert "+std::to_string(int(std::round(r.cable.amount*100)))+"%");
@@ -41,13 +46,54 @@ def apply(write, replace, modular):
       }
       menu.addItem(actions);
     }
-    if(routes.empty()) { PopupItems empty("No routes"); empty.addItem(1,"Add a cable or matrix row"); menu.addItem(empty); }
-    showDualPopupSelector(this,e.getPosition(),getDualPopupWidth(),menu,[this,routes,revision](int id) {
-      int index=id/64-1;
-      if(index<0 || index>=int(routes.size())) return;
+    constexpr int firstTarget=1000000;
+    std::vector<Endpoint> targets;
+    for(const auto& m:state.modules) {
+      PopupItems group("Add to "+m.name);
+      for(const auto& port:m.ports) if(port.kind==PortKind::Parameter && port.audio_rate) {
+        Endpoint target{m.id,port.key};
+        int count=0;
+        for(const auto& c:state.cables) if(c.to==target) ++count;
+        if(count>=AudioPlan::kModInputs) continue;
+        group.addItem(firstTarget+int(targets.size()),port.key+" ("+std::to_string(count)+"/4)");
+        targets.push_back(target);
+      }
+      if(group.size()) menu.addItem(group);
+    }
+    if(!menu.size()) {
+      PopupItems empty("No routes");
+      empty.addItem(-1,"Use Patch mode or a native row");
+      menu.addItem(empty);
+    }
+    auto point=e.getPosition();
+    showDualPopupSelector(this,point,getDualPopupWidth(),menu,[this,routes,revision,targets,point](int id) {
+      using namespace vita_mod;
       auto* parent=findParentComponentOfClass<SynthGuiInterface>();
-      if(!parent) return;
+      if(!parent || id<=0) return;
       auto* owner=parent->getSynth();
+      int index=id/64-1;
+      bool adding=id>=firstTarget;
+      if(adding ? size_t(id-firstTarget)>=targets.size() : index<0 || index>=int(routes.size())) return;
+      if(adding || id%64==18 || id%64==19) {
+        GraphState current;
+        if(owner->modularGraphRevision()!=revision || !owner->getModularAudioGraph(current)) return;
+        Cable original=adding?Cable{}:routes[index].cable;
+        Endpoint target=adding?targets[id-firstTarget]:original.to;
+        auto choices=routeChoices(current,original,target,!adding && id%64==19);
+        PopupItems options;
+        for(int i=0;i<int(choices.size());++i) options.addItem(i+1,choices[i].label);
+        if(choices.empty()) options.addItem(-1,"No compatible routes");
+        showPopupSelector(this,point,options,[this,revision,choices,original](int selection) {
+          auto* gui=findParentComponentOfClass<SynthGuiInterface>();
+          if(!gui || selection<1 || selection>int(choices.size())) return;
+          auto* synth=gui->getSynth();
+          vita_mod::GraphState next;
+          if(synth->modularGraphRevision()==revision && synth->getModularAudioGraph(next) &&
+             vita_mod::applyRouteChoice(next,original,choices[selection-1]) &&
+             synth->setModularAudioGraph(next)) gui->notifyChange();
+        });
+        return;
+      }
       const auto& route=routes[index];
       if(route.native_slot>=0) {
         auto* row=rows_[route.native_slot].get();
@@ -284,3 +330,37 @@ def apply(write, replace, modular):
           synth.checkOversampling();
           engine->allSoundsOff(); engine->noteOn(60,.7f,0,0); engine->noteOn(67,.6f,0,0);
           float combined_peak=livePeak();''')
+
+    # Exercise native modulator targets alongside one matrix-authored patch.
+    replace(p,'            ok=ok&&once;', '''            ok=ok&&once;
+            synth.loadInitPreset();
+            const char* destinations[]={"env_1_attack","lfo_1_frequency","random_1_frequency","modulation_1_amount"};
+            bool parity=true;
+            for(int i=0;i<4;++i) {
+              std::string source="macro_control_"+std::to_string(i+1);
+              parity=parity && engine->getMonoModulationDestination(destinations[i]) &&
+                  synth.connectModulation(source,destinations[i]);
+            }
+            synth.processModulationChanges();
+            PatchGraph matrixPatch;
+            auto oscillator=matrixPatch.add(audioModule(Kind::Oscillator,0));
+            auto master=matrixPatch.add(audioModule(Kind::Master));
+            parity=parity && audioConnect(matrixPatch,oscillator,master);
+            auto edited=matrixPatch.state();
+            parity=parity && applyRouteChoice(edited,{},{"LFO",{}, {oscillator,"pitch"},14});
+            if(parity) {
+              auto cable=edited.cables.back();
+              parity=editRoute(edited,cable,48) &&
+                  applyRouteChoice(edited,edited.cables.back(),{"LFO",{}, {oscillator,"phase"},14}) &&
+                  synth.setModularAudioGraph(edited);
+            }
+            auto mixed=synth.saveToJson();
+            GraphState restoredPatch;
+            parity=parity && synth.loadFromJson(mixed) && synth.getModularAudioGraph(restoredPatch) &&
+                restoredPatch.cables==edited.cables;
+            synth.processModulationChanges();
+            auto rows=allRoutes(restoredPatch,synth.getModulationBank(),vital::kMaxModulationConnections);
+            parity=parity && rows.size()==5 && rows[0].native_slot<0 && rows[0].cable.depth_source==28;
+            for(auto name:destinations) parity=parity && synth.getNumModulations(name)==1;
+            std::cout<<"Matrix modulator targets and reroute recall "<<rows.size()<<", "<<parity<<newLine;
+            ok=ok&&parity;''')

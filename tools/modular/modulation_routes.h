@@ -65,6 +65,74 @@ inline std::vector<RouteView> allRoutes(const GraphState& state,Bank& bank,int s
     return routes;
 }
 
+// Matrix changes are made on a candidate graph. A failed replacement
+// leaves the original cable, its summing order and its scale intact.
+struct RouteChoice {
+  std::string label;
+  Endpoint source,target;
+  int control=-1;
+};
+inline bool applyRouteChoice(GraphState& state,const Cable& original,const RouteChoice& choice) {
+  if(!parameterEndpoint(state,choice.target.module,choice.target.port).module) return false;
+  GraphState next=state;
+  Endpoint from=choice.source;
+  if(choice.control>=0) {
+    if(choice.control>=kControlSources) return false;
+    auto spec=controlSourceModule(choice.control);
+    auto id=boundModule(next,spec);
+    if(!id) {
+      PatchGraph graph;
+      if(!graph.load(next) || !(id=graph.add(spec))) return false;
+      next=graph.state();
+    }
+    from={id,"out"};
+  }
+  if(!from.module) return false;
+  if(original.from.module) {
+    if(!parameterEndpoint(state,original.to.module,original.to.port).module ||
+       (original.from==from && original.to==choice.target)) return false;
+    auto found=std::find(next.cables.begin(),next.cables.end(),original);
+    if(found==next.cables.end()) return false;
+    found->from=from;
+    found->to=choice.target;
+  } else next.cables.push_back({from,choice.target,.5f});
+  AudioPlan plan;
+  if(!compileAudioPlan(next,plan)) return false;
+  state=std::move(next);
+  return true;
+}
+
+inline std::vector<RouteChoice> routeChoices(const GraphState& state,const Cable& original,
+                                              Endpoint target,bool changeTarget) {
+  std::vector<RouteChoice> result;
+  // Validate once per menu, then check reachability and capacity per choice.
+  // The accepted edit still goes through the complete plan compiler.
+  PatchGraph base;
+  if(!base.load(state) || (original.from.module && !base.disconnect(original))) return result;
+  auto consider=[&](RouteChoice choice) {
+    auto from=choice.source;
+    if(choice.control>=0)
+      from={boundModule(state,controlSourceModule(choice.control)),"out"};
+    if(original.from.module && original.from==from && original.to==choice.target) return;
+    int used=0;
+    for(const auto& c:base.state().cables) if(c.to==choice.target) ++used;
+    if(used>=AudioPlan::kModInputs) return;
+    if(from.module && !base.canConnect({from,choice.target,.5f})) return;
+    result.push_back(std::move(choice));
+  };
+  for(const auto& m:state.modules) {
+    for(const auto& port:m.ports) {
+      if(changeTarget && port.kind==PortKind::Parameter && port.audio_rate)
+        consider({m.name+" "+port.key,original.from,{m.id,port.key}});
+      else if(!changeTarget && port.kind==PortKind::AudioOut && m.scope==Scope::Voice)
+        consider({m.name+(m.id==target.module?" (feedback)":""),{m.id,port.key},target});
+    }
+  }
+  if(!changeTarget) for(int i=0;i<kControlSources;++i)
+    consider({controlSourceSpec(i).name,{},target,i});
+  return result;
+}
+
 // Actions 1..9 select constant or macro scaling. Keep endpoint identity,
 // cable order and sibling depths unchanged across edits.
 inline bool editRoute(GraphState& graph,const Cable& match,int action) {
@@ -76,6 +144,9 @@ inline bool editRoute(GraphState& graph,const Cable& match,int action) {
     else if(action==10) it->amount=std::max(-1.f,it->amount-.05f);
     else if(action==11) it->amount=std::min(1.f,it->amount+.05f);
     else if(action==12) it->amount=-it->amount;
+    else if(action==14 || action==15)
+      it->amount=std::max(-1.f,std::min(1.f,it->amount+(action==14?-.01f:.01f)));
+    else if(action==17) it->amount=0.f;
     else if(action==13) graph.cables.erase(it);
     else return false;
     return true;
