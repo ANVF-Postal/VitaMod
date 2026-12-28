@@ -52,6 +52,12 @@ Patch an oscillator output to its own pitch, phase, level, wave warp amount or s
 
 This uses the existing schema 3 control bindings. Keep the synthetic native preset and previous VitaMod recall tests running during engine changes. Collect genuine Vital exports when available. Phase 5 covers conversion reporting and broader migration work.
 
+### Matrix editing (v1.25.0)
+
+Enable Patch mode first. Open **Matrix → Routes +**, choose **Add to** for an oscillator or filter, select a parameter, then select a source. Each target shows its occupied inputs out of four. Full targets are omitted. New patch modulation starts at +50%. Edit the signed depth in steps of 1% or 5%, invert it or set it to zero while keeping the assignment. **Change source** and **Change destination** preserve the cable’s position, depth and scaling control. A rejected change leaves the graph untouched.
+
+Native rows still use Vital's editor. The Windows rack test opens a mixed preset with native envelope attack, LFO rate, random rate and matrix amount targets alongside a velocity-scaled patch cable. Check that the five entries appear exactly once after recall.
+
 ### Remaining checks
 
 - Compare a genuine imported Vital preset with a deterministic native route before and after viewing Routes and after saving and reopening. Confirm the row occurs once and the render matches. Check for missing assets separately.
@@ -61,7 +67,19 @@ This uses the existing schema 3 control bindings. Keep the synthetic native pres
 
 ## 4. Generalize delayed feedback
 
+Start with the reported oscillator → filter → same oscillator modulation path. Feeding that filter back into pitch, phase, level or warp closes an instantaneous dependency in the current block scheduler. Preserve existing feed-forward filter modulation. Introduce an explicit delayed return that reads the previous internal sample for each voice before writing the next filter output. Avoid tying the delay to the host buffer size. Keep the existing spectral warp refresh cadence.
+
+Test zero and signed depths, external modulation mixed with feedback, unison, oversampling, voice stealing, filter bypass, deletion and preset recall. Verify that removing the return restores the ordinary path and that no history leaks across notes.
+
 Define delayed edges, read/write order and reset behavior before exposing arbitrary loops. Verify one-sample latency with impulses across block boundaries. Reject instantaneous cycles and test nonfinite inputs, voice steals and graph changes.
+
+### Sampler ownership before patch migration
+
+The rack currently forces the sampler to be present. The audio plan reserves one source, the producer owns one sample player and the oscillator's sample FM/RM input uses that player's raw signal.
+
+Make samplers independently addable and removable in Patch mode. Give each instance a stable identity, sample reference, playback state, controls, output and independent routing. Deleting the final sampler must leave an empty rack possible. Resolve sample FM/RM references explicitly. Do not reconnect to a different sample after reordering or reusing a slot. Retain the legacy sample binding and automation for existing presets.
+
+Verify two different samples playing through separate filters, save and reload, reorder, delete one during playback and remove both. Confirm the surviving instance retains its asset and cables. Document the voice and memory budget before setting a capacity.
 
 ## 5. Complete patch management
 

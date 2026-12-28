@@ -46,7 +46,7 @@ def apply(write, replace, modular):
       }
       menu.addItem(actions);
     }
-    constexpr int firstTarget=1000000;
+    enum : int { firstTarget=1000000 };
     std::vector<Endpoint> targets;
     for(const auto& m:state.modules) {
       PopupItems group("Add to "+m.name);
