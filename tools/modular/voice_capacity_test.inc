@@ -314,3 +314,39 @@
   std::cout<<"Depth ring clip, identity and separation "<<good<<newLine;
   ok=ok&&good;
 }
+{
+  synth.loadInitPreset();
+  auto& params=synth.getControls();
+  float level=params.at("osc_1_level")->value();
+  float cutoff=params.at("filter_1_cutoff")->value();
+  params.at("osc_1_level")->set(.123f);
+  params.at("filter_1_cutoff")->set(84.f);
+  params.at("osc_10_level")->set(.321f);
+  params.at("osc_1_rack_present")->set(0.f);
+  synth.resetRemovedModule(false,0);
+  bool reset=params.at("osc_1_level")->value()==level && params.at("osc_10_level")->value()==.321f &&
+      params.at("filter_1_cutoff")->value()==84.f && params.at("osc_1_on")->value()==0.f &&
+      params.at("osc_1_rack_present")->value()==0.f;
+  synth.resetRemovedModule(true,0);
+  reset=reset && params.at("filter_1_cutoff")->value()==cutoff && params.at("filter_1_on")->value()==0.f;
+  std::cout<<"Module reset "<<reset<<newLine;
+  ok=ok&&reset;
+  synth.loadInitPreset();
+}
+{
+  AudioPatchOverlay overlay;
+  AudioPatchOverlay::Jack a,b,c;
+  a.endpoint={1,"out"}; a.position={20,20}; a.visible=true; a.clip={0,0,240,240};
+  b=a; b.input=true; b.endpoint={2,"in"}; b.position={200,20};
+  c=b; c.endpoint={3,"in"};
+  vita_mod::GraphState state;
+  state.cables={{a.endpoint,b.endpoint},{a.endpoint,c.endpoint}};
+  overlay.update(state,{a,b,c},{});
+  vita_mod::Cable hit;
+  bool found=false;
+  for(int y=0;y<240 && !found;++y) found=overlay.nearestCable({110,float(y)},hit);
+  bool picked=found && hit==state.cables.back() && !overlay.nearestCable(a.position,hit) &&
+      !overlay.nearestCable({230,230},hit);
+  std::cout<<"Cable hit "<<picked<<newLine;
+  ok=ok&&picked;
+}

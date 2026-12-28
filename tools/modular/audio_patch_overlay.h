@@ -116,7 +116,19 @@ class AudioPatchOverlay : public OpenGlImageComponent {
   void cancelDrag() {
     dragging_=false; source_={}; allowed_.clear(); redrawImage(true);
   }
+  std::function<void(vita_mod::Cable)> onDisconnect;
+  bool nearestCable(Point<float> point,vita_mod::Cable& cable) const {
+    if(jackAt(point)) return false;
+    auto matches=cablesAt(point,true);
+    if(matches.empty()) return false;
+    cable=matches.front();
+    return true;
+  }
   bool hitTest(int x,int y) override {
+    if(ModifierKeys::getCurrentModifiersRealtime().isMiddleButtonDown()) {
+      vita_mod::Cable cable;
+      return nearestCable({float(x),float(y)},cable);
+    }
     if(dragging_) return true;
     auto* jack=jackAt(Point<float>(float(x),float(y)));
     if(jack && !jack->parameter_radius) return true;
@@ -125,7 +137,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
       for(const auto& c:graph_.cables) if(c.to==jack->endpoint) return true;
     }
     // The transparent overlay must not obstruct underlying knobs. Cables are
-    // context-selectable only with right click; the jack opens the same menu.
+    // context-selectable with right click; the jack opens the same menu.
     if(ModifierKeys::getCurrentModifiersRealtime().isRightButtonDown())
       return !cablesAt(Point<float>(float(x),float(y))).empty();
     return false;
@@ -232,6 +244,11 @@ class AudioPatchOverlay : public OpenGlImageComponent {
   void mouseExit(const MouseEvent&) override { hovered_={}; if(!dragging_) redrawImage(true); }
   void mouseDown(const MouseEvent& e) override {
     auto* jack=jackAt(e.position);
+    if(e.mods.isMiddleButtonDown()) {
+      vita_mod::Cable cable;
+      if(!dragging_ && onDisconnect && nearestCable(e.position,cable)) onDisconnect(cable);
+      return;
+    }
     if(e.mods.isPopupMenu()) {
       if(jack && jack->parameter_radius>0.f && e.mods.isShiftDown()) {
         if(onControlContext) onControlContext(e.getPosition(),jack->endpoint);
@@ -342,15 +359,24 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     else p.cubicTo(shape.control1.x,shape.control1.y,shape.control2.x,shape.control2.y,b.x,b.y);
     return p;
   }
-  std::vector<vita_mod::Cable> cablesAt(Point<float> point) const {
+  std::vector<vita_mod::Cable> cablesAt(Point<float> point,bool closestOnly=false) const {
+    float best=5.f;
     std::vector<vita_mod::Cable> matches;
     for(const auto& c:graph_.cables) {
       auto* a=find(c.from); auto* b=find(c.to);
       if(!a || !b || (!a->visible&&!b->visible)) continue;
+      if(lifted_.contains(point.roundToInt()) && c.from.module!=lifted_id_ && c.to.module!=lifted_id_) continue;
+      if(vita_mod::fixedAudioCable(graph_,c)) continue;
       Point<float> nearest;
       auto path=curve(a->position,ringEndpoint(*a,*b));
       path.getNearestPoint(point,nearest);
-      if(nearest.getDistanceFrom(point)<5.f) matches.push_back(c);
+      float distance=nearest.getDistanceFrom(point);
+      if(distance>=5.f || distance>best) continue;
+      if(closestOnly) {
+        best=distance;
+        matches.clear(); // Last painted wins an exact tie.
+      }
+      matches.push_back(c);
     }
     return matches;
   }
