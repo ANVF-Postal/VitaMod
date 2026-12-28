@@ -1,6 +1,6 @@
 # VitaMod development roadmap
 
-The baseline on `main` is v1.21.1. Phase 3 is in progress on `phase/3-unified-modulation`. This plan puts engine work ahead of new modules. See [architecture and preset conversion](ARCHITECTURE.md) for the current constraints and [build notes](docs/Vital-fork-first-build.md) for the implementation history and manual checks.
+The baseline on `main` is v1.21.1. Phase 4 is in progress on `phase/4-feedback`, based on the v1.25.0 Phase 3 candidate. This plan puts engine work ahead of new modules. See [architecture and preset conversion](ARCHITECTURE.md) for the current constraints and [build notes](docs/Vital-fork-first-build.md) for the implementation history and manual checks.
 
 ## Branches and releases
 
@@ -67,7 +67,15 @@ Native rows still use Vital's editor. The Windows rack test opens a mixed preset
 
 ## 4. Generalize delayed feedback
 
-Start with the reported oscillator → filter → same oscillator modulation path. Feeding that filter back into pitch, phase, level or warp closes an instantaneous dependency in the current block scheduler. Preserve existing feed-forward filter modulation. Introduce an explicit delayed return that reads the previous internal sample for each voice before writing the next filter output. Avoid tying the delay to the host buffer size. Keep the existing spectral warp refresh cadence.
+### Direct filter returns (v1.26.0)
+
+In Patch mode, connect OSC 1 OUT to FILTER 1 IN and FILTER 1 OUT to the output shelf. Connect FILTER 1 OUT back to OSC 1 PHASE. Start at zero depth and increase slowly. The same direct pair supports pitch, level and both warp amounts. The matrix marks the delayed routes. Bypassing the filter returns the dry input. Removing the return restores normal block processing.
+
+One oscillator can pair with one filter and vice versa. Additional sources can feed the filter. A paired oscillator cannot simultaneously drive a parameter on that same filter. A second feedback pair sharing either endpoint, an indirect return through another filter and arbitrary cycles remain unsupported. Test new patches in v1.26.0 or later. Keep copies for older versions.
+
+### Remaining work
+
+Extend the direct oscillator → filter → same oscillator modulation path. Feeding that filter back into pitch, phase, level or warp closes an instantaneous dependency in the current block scheduler. Preserve existing feed-forward filter modulation. Introduce an explicit delayed return that reads the previous internal sample for each voice before writing the next filter output. Avoid tying the delay to the host buffer size. Keep the existing spectral warp refresh cadence.
 
 Test zero and signed depths, external modulation mixed with feedback, unison, oversampling, voice stealing, filter bypass, deletion and preset recall. Verify that removing the return restores the ordinary path and that no history leaks across notes.
 

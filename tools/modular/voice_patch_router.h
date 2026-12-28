@@ -54,6 +54,12 @@ class VoicePatchRouter : public SynthModule {
     for(int i=0;i<R::kOscillators;++i)
       if((i<3 || plan.instances[i]) && !(schedule.runs&(1ull<<i)))
         p->silencePatchOscillator(core(i),i,num_samples);
+    // A disconnected or unscheduled pair must never revive old history.
+    for(int i=R::kGenerators;i<R::kSources;++i)
+      if(plan.instances[i] && !(schedule.runs&(1ull<<i))) {
+        auto* state=instances_->get(i,*batch_);
+        if(state) state->return_owner=0;
+      }
     auto signal=[&](int slot)->const poly_float* {
       if(slot<0 || !(schedule.runs&(1ull<<slot))) return nullptr;
       return slot<R::kGenerators?p->patchSignal(slot):f->patchSignal(slot-R::kGenerators);

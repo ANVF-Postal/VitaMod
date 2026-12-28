@@ -5,6 +5,28 @@
 #include <iostream>
 using namespace vita_mod;
 int main() {
+  for(const char* key:{"pitch","phase","level","wave_warp","spectral_warp"}) {
+    PatchGraph pair;
+    auto osc=pair.add(audioModule(Kind::Oscillator));
+    auto filter=pair.add(audioModule(Kind::Filter));
+    auto external=pair.add(audioModule(Kind::Oscillator,1));
+    auto sink=pair.add(audioModule(Kind::Master));
+    Cable back{{filter,"out"},{osc,key},-.3f,28};
+    assert(pair.connect(back) && audioConnect(pair,osc,filter));
+    assert(audioConnect(pair,external,filter) && audioConnect(pair,filter,sink));
+    AudioPlan plan;
+    assert(compileAudioPlan(pair.state(),plan) && plan.return_filter[0]==1);
+    assert(graphRoutes(pair.state())[0].delayed);
+    auto deps=plan.renderDependencies(~0ull,~0ull);
+    assert(deps[0]==2 && deps[AudioPlan::kGenerators]==3);
+    auto schedule=VoiceSchedule::build(deps,3ull|(1ull<<AudioPlan::kGenerators));
+    assert(schedule.count==3 && schedule.order[0]==1 && schedule.order[1]==0);
+    auto conflict=pair.state();
+    conflict.cables.push_back({{filter,"out"},{external,key},1.f});
+    AudioPlan previous=plan;
+    assert(!compileAudioPlan(conflict,plan) && previous==plan);
+    assert(pair.disconnect(back) && compileAudioPlan(pair.state(),plan) && !plan.return_filter[0]);
+  }
   PatchGraph patch;
   auto osc=patch.add(audioModule(Kind::Oscillator));
   auto filter=patch.add(audioModule(Kind::Filter));

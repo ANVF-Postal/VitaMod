@@ -74,6 +74,12 @@ Pitch, phase, level and wave warp multiply the preceding post-level sample by th
 
 Schema 3 already stores these named bindings. Older versions that restrict oscillator feedback to macros cannot use the new assignments. Keep separate preset copies for older builds.
 
+## Phase 4 direct filter returns (1.26.0)
+
+A direct audio feed and a modulation cable back to its source identify the pair. The plan stores one byte per oscillator and resolves pairs after reading all cables. While scheduling, the oscillator inherits the other inputs of its paired filter. The regular filter slot still distributes the completed signal downstream. The plan occupies 7,856 bytes on the tested x64 layout.
+
+The filter prepares controls once. Inside the oscillator's existing feedback loop the oscillator reads bounded, per-voice filter history before rendering. The paired model advances once on the current post-level signal plus other inputs. The filter output supplies the next sample's history. Spectral warp reads history at its existing block boundary. These ticks use the internal sample rate, so oversampling changes the delay in seconds. A zero base depth or dormant warp can skip the paired render. This first implementation prioritizes timing over CPU cost. Profile complex models and high voice counts before increasing scope.
+
 ## Remaining migration work
 
 Consider assignable host parameters for internal controls, reducing duplicate legacy storage, and moving expensive UI preparation to a dedicated worker. The current engine still uses bounded control and routing arrays. Host state restore follows the original suspend-and-load path.

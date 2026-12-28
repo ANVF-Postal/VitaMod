@@ -5,9 +5,16 @@
 namespace vita_mod {
 // A snapshot for inspection and editing only. The native bank and the graph
 // remain the sole owners of their respective render paths.
+inline bool isDirectReturn(const GraphState& state,const Cable& cable) {
+  if(cable.to.port=="in" || cable.from.module==cable.to.module) return false;
+  for(const auto& c:state.cables)
+    if(c.from.module==cable.to.module && c.to.module==cable.from.module && c.to.port=="in") return true;
+  return false;
+}
 struct RouteView {
   enum class Signal { Audio, Control };
   enum class Rate { Block, Sample };
+  bool delayed=false;
   int native_slot=-1;
   Cable cable;
   std::string source, target;
@@ -19,6 +26,7 @@ struct RouteView {
     return owner+source+" > "+target;
   }
   std::string details() const {
+    if(delayed) return rate==Rate::Block?"Feedback / previous block":"Feedback / one sample";
     return std::string(signal==Signal::Audio?"Audio":"Control")+
       (scope==Scope::Voice?" / voice":" / global")+(rate==Rate::Block?" / block":" / sample");
   }
@@ -30,6 +38,7 @@ inline std::vector<RouteView> graphRoutes(const GraphState& graph) {
     if(!parameterEndpoint(graph,c.to.module,c.to.port).module) continue;
     RouteView r;
     r.cable=c;
+    r.delayed=c.from.module==c.to.module || isDirectReturn(graph,c);
     for(const auto& m:graph.modules) {
       if(m.id==c.from.module) {
         r.source=m.name;
@@ -122,6 +131,8 @@ inline std::vector<RouteChoice> routeChoices(const GraphState& state,const Cable
       auto check=state;
       if(!applyRouteChoice(check,original,choice)) return;
     }
+    if(from.module && from.module!=choice.target.module && isDirectReturn(state,{from,choice.target}))
+      choice.label+=" (feedback)";
     result.push_back(std::move(choice));
   };
   for(const auto& m:state.modules) {

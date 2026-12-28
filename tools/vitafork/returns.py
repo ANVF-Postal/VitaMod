@@ -20,6 +20,8 @@ def apply(replace):
         Processor* model=nullptr; bool formant=false;
         poly_float mix=0.f,delta=0.f;
         PatchFilterSignals signals{};
+        Output* shifted[32];
+        int count=0;
         static poly_float tick(void* context,int n,poly_float audio);
       };
       void beginReturn(ReturnPass& pass,PatchBatch* batch,int samples);''')
@@ -34,6 +36,18 @@ def apply(replace):
     pass.formant=model==constants::kFormant;
     pass.model=batch->dsp[model].get();
     processReplacing(samples,getLocalProcessor(modelProcessor(model)),nullptr);
+    // Resolve the sample-rate inputs once per block. The model shares
+    // ports with the ordinary block path, so restore all cursors each tick.
+    auto* reset=input(kReset)->source;
+    VITAL_ASSERT(pass.model->numInputs()<=32);
+    for(int j=0;j<pass.model->numInputs() && pass.count<32;++j) {
+      auto* src=const_cast<Output*>(pass.model->input(j)->source);
+      if(!src || src==reset || src==output() || src->buffer_size<samples ||
+         src->isControlRate() || (src->owner && src->owner->isControlRate())) continue;
+      bool seen=false;
+      for(int k=0;k<pass.count;++k) if(pass.shifted[k]==src) seen=true;
+      if(!seen) pass.shifted[pass.count++]=src;
+    }
     pass.mix=batch->mix;
     batch->mix=utils::clamp(filter_mix_->buffer[0],0.f,1.f);
     pass.mix=utils::maskLoad(pass.mix,batch->mix,getResetMask(kReset));
@@ -60,19 +74,7 @@ def apply(replace):
     reset->trigger_offset=0;
     auto* out=module->output();
     auto first=out->buffer[0];
-    // Keep the first sample intact for upstream consumers. Control-rate
-    // sources have only one valid element and must never be advanced.
-    Output* shifted[32];
-    int count=0;
-    if(n) for(int j=0;j<dsp->numInputs() && count<32;++j) {
-      auto* src=const_cast<Output*>(dsp->input(j)->source);
-      if(!src || src==reset || src==out || src->buffer_size<=n ||
-         (src->owner && src->owner->isControlRate())) continue;
-      bool seen=false;
-      for(int k=0;k<count;++k) if(shifted[k]==src) seen=true;
-      if(!seen) shifted[count++]=src;
-    }
-    for(int j=0;j<count;++j) shifted[j]->buffer+=n;
+    for(int j=0;j<pass.count;++j) pass.shifted[j]->buffer+=n;
     if(pass.formant) {
       auto signals=pass.signals;
       for(auto& s:signals) if(s.buffer) s.buffer+=n;
@@ -80,7 +82,7 @@ def apply(replace):
     }
     dsp->process(1);
     auto wet=out->buffer[0];
-    for(int j=0;j<count;++j) shifted[j]->buffer-=n;
+    for(int j=0;j<pass.count;++j) pass.shifted[j]->buffer-=n;
     reset->trigger_value=value;
     reset->trigger_mask=mask;
     reset->trigger_offset=offset;
@@ -167,6 +169,17 @@ def apply(replace):
             controls["filter_1_on"]->set(0.f);
             double bypass=motion();
             controls["filter_1_on"]->set(1.f);
+            auto bypassGraph=loop.state();
+            for(auto& c:bypassGraph.cables) if(c==ret) c.from.module=a;
+            bool same=synth.setModularAudioGraph(bypassGraph);
+            controls["filter_1_on"]->set(0.f);
+            double own=motion();
+            same=same && own>0 && std::abs(own-bypass)<own*.02;
+            std::cout<<"Filter bypass vs self phase "<<bypass<<", "<<own<<", "<<same<<newLine;
+            controls["filter_1_on"]->set(1.f);
+            valid=valid && same && synth.setModularAudioGraph(loop.state());
+            controls["oversampling"]->set(1.f);
+            synth.checkOversampling();
             bool models=true;
             for(int model=0;model<vital::constants::kNumFilterModels;++model) {
               controls["filter_1_model"]->set(float(model));
@@ -175,9 +188,32 @@ def apply(replace):
               models=models && peak>=0.f;
             }
             engine->allSoundsOff();
+            bool ports=true;
+            for(const char* key:{"level","pitch","wave_warp","spectral_warp"}) {
+              auto mixed=loop.state();
+              for(auto& c:mixed.cables) if(c==ret) {
+                c.to.port=key; c.depth_source=28; c.amount=-.25f;
+              }
+              controls["filter_1_model"]->set(0.f);
+              controls["osc_1_distortion_type"]->set(float(vital::SynthOscillator::kBend));
+              controls["osc_1_spectral_morph_type"]->set(float(vital::SynthOscillator::kLowPass));
+              bool applied=synth.setModularAudioGraph(mixed);
+              engine->allSoundsOff(); engine->noteOn(62,.75f,0,0);
+              float peak=livePeak();
+              ports=ports && applied && peak>0.f;
+              std::cout<<"Filter return "<<key<<" peak "<<peak<<newLine;
+            }
+            engine->allSoundsOff();
+            valid=valid && ports;
             bool removed=synth.loadFromJson(saved)&&loop.disconnect(ret)&&synth.setModularAudioGraph(loop.state());
             double restored=motion();
             std::cout<<"Direct filter loop dry/wet/recall/bypass/removed/models "<<dry<<", "<<wet<<", "<<again<<", "<<bypass<<", "<<restored<<", "<<models<<newLine;
             ok=ok&&valid&&removed&&models&&dry>0&&wet>0&&again>0&&bypass>0&&
                 std::abs(wet-dry)>dry*.01&&std::abs(restored-dry)<dry*.05;
           }''')
+
+    p='src/interface/editor_sections/synthesis_interface.cpp'
+    replace(p,'static String patchFeedbackLabel(const vita_mod::Cable& cable) {\n  if(cable.from.module!=cable.to.module) return {};','''static String patchFeedbackLabel(const vita_mod::GraphState& graph,const vita_mod::Cable& cable) {
+  if(cable.from.module!=cable.to.module && !vita_mod::isDirectReturn(graph,cable)) return {};''')
+    replace(p,'patchFeedbackLabel(target.cable)','patchFeedbackLabel(visible_patch_,target.cable)')
+    replace(p,'patchFeedbackLabel(depth_cable_)','patchFeedbackLabel(visible_patch_,depth_cable_)')
