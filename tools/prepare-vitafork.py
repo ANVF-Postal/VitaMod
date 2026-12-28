@@ -4718,6 +4718,8 @@ dynamic_rack.apply(read, write, replace)
 unified.apply(write, replace, modular)
 from vitafork import returns
 returns.apply(replace)
+from vitafork import source_menus
+source_menus.apply(write,replace,modular)
 
 # Distinct preset feature version: older three-oscillator builds must reject
 # newer four-wavetable states rather than indexing beyond their old arrays.
@@ -4727,7 +4729,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.26.0").replace("0x10006", "0x11a00").replace("1,0,6,0", "1,26,0,0"))
+    write(p, s.replace("1.0.6", "1.27.0").replace("0x10006", "0x11b00").replace("1,0,6,0", "1,27,0,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:
