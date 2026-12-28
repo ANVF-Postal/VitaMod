@@ -1,5 +1,6 @@
 # VitaMod contributors. GPL-3.0-or-later.
-def apply(read,write,replace):
+def apply(read,write,replace,modular):
+    write("src/synthesis/modules/depth_layout.h",(modular/"depth_layout.h").read_text())
     folder="src/interface/editor_sections/"
     p=folder+"synthesis_interface.h"
     def section(p,start,end,value):
@@ -61,7 +62,9 @@ def apply(read,write,replace):
     else { hidePatchDepth(); return; }
   } else depth_grace_=8;
   AudioPatchOverlay::DepthRing ring{};
-  int count=patch_overlay_->depthRing(depth_target_,ring);
+  std::vector<Rectangle<int>> reserved;
+  if(auto* full=findParentComponentOfClass<FullInterface>()) full->reserveNativeDials(this,reserved);
+  int count=patch_overlay_->depthRing(depth_target_,ring,std::move(reserved));
   if(!count) { hidePatchDepth(); return; }
   if(depth_editing_>=0) {
     auto& old=depth_ring_[depth_editing_].cable;
@@ -117,3 +120,41 @@ void SynthesisInterface::setPatchDepth(int index,float depth) {
 }
 
 ''')
+    sig='void reserveNativeDials(Component* owner,std::vector<Rectangle<int>>& bounds);'
+    replace(folder+'full_interface.h','    void modulationChanged();','    '+sig+'\n    void modulationChanged();')
+    replace(folder+'full_interface.cpp','void FullInterface::modulationChanged() {','''void FullInterface::reserveNativeDials(Component* owner,std::vector<Rectangle<int>>& bounds) {
+  if(modulation_manager_) modulation_manager_->reserveNativeDials(owner,bounds);
+}
+void FullInterface::modulationChanged() {''')
+    replace(folder+'modulation_manager.h','    ~ModulationManager();','    ~ModulationManager();\n    '+sig)
+    p=folder+'modulation_manager.cpp'
+    replace(p,'#include "modulation_manager.h"','#include "modulation_manager.h"\n#include "depth_layout.h"')
+    replace(p,'void ModulationManager::makeModulationsVisible(SynthSlider* destination, bool visible) {','''void ModulationManager::reserveNativeDials(Component* owner,std::vector<Rectangle<int>>& bounds) {
+  for(auto& dial:modulation_hover_sliders_) if(dial && dial->isShowing())
+    bounds.push_back(owner->getLocalArea(dial.get(),dial->getLocalBounds()));
+  for(auto& dial:selected_modulation_sliders_) if(dial && dial->isShowing())
+    bounds.push_back(owner->getLocalArea(dial.get(),dial->getLocalBounds()));
+}
+void ModulationManager::makeModulationsVisible(SynthSlider* destination, bool visible) {''')
+    replace(p,'  for (ModulationAmountKnob* hover_slider : modulation_hover_sliders) {','''  std::vector<Rectangle<int>> positions;
+  if(destination->isRotaryQuad() && visible) {
+    std::vector<Rectangle<int>> reserved;
+    for(auto& dial:selected_modulation_sliders_) if(dial && dial->isVisible()) reserved.push_back(dial->getBounds());
+    int actual=0;
+    for(auto* dial:modulation_hover_sliders) if(dial) ++actual;
+    auto clip=getLocalBounds();
+    if(auto* viewport=destination->findParentComponentOfClass<Viewport>())
+      clip=clip.getIntersection(getLocalArea(viewport,viewport->getLocalBounds()));
+    float radius=.5f*std::min(destination_bounds.getWidth(),destination_bounds.getHeight());
+    positions=vita_mod::depthLayout(destination_bounds.getCentre().toFloat(),radius,clip,actual,hover_slider_width,reserved);
+  }
+  int placed=0;
+  for (ModulationAmountKnob* hover_slider : modulation_hover_sliders) {''')
+    replace(p,'      hover_slider->setBounds(x, y, hover_slider_width, hover_slider_width);','''      if(placed<int(positions.size())) hover_slider->setBounds(positions[placed++]);
+      else hover_slider->setBounds(x, y, hover_slider_width, hover_slider_width);''')
+    p='src/standalone/main.cpp'
+    replace(p,'  std::cout<<"Depth ring clip, identity and separation "', '''  auto many=depthLayout({180.f,180.f},21.f,{0,0,360,360},16,24,{});
+  auto patch=depthLayout({180.f,180.f},21.f,{0,0,360,360},4,24,many);
+  good=good && many.size()==16 && patch.size()==4;
+  for(auto dial:patch) for(auto native:many) good=good && !native.intersects(dial);
+  std::cout<<"Depth ring clip, identity and separation "''')

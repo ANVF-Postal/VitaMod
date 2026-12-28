@@ -1,6 +1,6 @@
 # VitaMod development roadmap
 
-The baseline on `main` is v1.21.1. Phase 4 is in progress on `phase/4-feedback`, based on the v1.25.0 Phase 3 candidate. This plan puts engine work ahead of new modules. See [architecture and preset conversion](ARCHITECTURE.md) for the current constraints and [build notes](docs/Vital-fork-first-build.md) for the implementation history and manual checks.
+The baseline on `main` is v1.25.0. Phase 4 is in progress on `phase/4-feedback`. This plan puts engine work ahead of new modules. See [architecture and preset conversion](ARCHITECTURE.md) for the current constraints and [build notes](docs/Vital-fork-first-build.md) for the implementation history and manual checks.
 
 ## Branches and releases
 
@@ -73,6 +73,12 @@ In Patch mode, connect OSC 1 OUT to FILTER 1 IN and FILTER 1 OUT to the output s
 
 One oscillator can pair with one filter and vice versa. Additional sources can feed the filter. A paired oscillator cannot simultaneously drive a parameter on that same filter. A second feedback pair sharing either endpoint, an indirect return through another filter and arbitrary cycles remain unsupported. Test new patches in v1.26.0 or later. Keep copies for older versions.
 
+### Modulation editing (v1.27.0)
+
+Hover a patched parameter to see a separate dial for each cable. Native rotary modulation and patch controls share a circular layout. Extra dials move outwards when space runs out. Hover a patch dial to see the source, destination, signed amount and any depth scaling. Right-click that dial and choose **Scale depth**. Pick **Constant depth** to clear scaling. Each target still accepts four patch cables in addition to native matrix routes.
+
+The matrix and patch menus now use the rack's current envelopes, LFOs, random generators and macros. Performance controls stay available. A preset stores the ordered modulator names so that a newly added, unused LFO is retained. Older presets still reveal modulators referenced by routes and controls.
+
 ### Remaining work
 
 Extend the direct oscillator → filter → same oscillator modulation path. Feeding that filter back into pitch, phase, level or warp closes an instantaneous dependency in the current block scheduler. Preserve existing feed-forward filter modulation. Introduce an explicit delayed return that reads the previous internal sample for each voice before writing the next filter output. Avoid tying the delay to the host buffer size. Keep the existing spectral warp refresh cadence.
@@ -88,6 +94,10 @@ The rack currently forces the sampler to be present. The audio plan reserves one
 Make samplers independently addable and removable in Patch mode. Give each instance a stable identity, sample reference, playback state, controls, output and independent routing. Deleting the final sampler must leave an empty rack possible. Resolve sample FM/RM references explicitly. Do not reconnect to a different sample after reordering or reusing a slot. Retain the legacy sample binding and automation for existing presets.
 
 Verify two different samples playing through separate filters, save and reload, reorder, delete one during playback and remove both. Confirm the surviving instance retains its asset and cables. Document the voice and memory budget before setting a capacity.
+
+### Expandable modulation sources
+
+The editor still uses six envelopes, eight LFOs and four random generators. Separate editable instance identity from the bounded native control bank before increasing capacity. Preserve automation, source names and the selected output envelopes when reordering or deleting modules. Test cable scaling and matrix recall when a source is duplicated, deleted and replaced.
 
 ## 5. Complete patch management
 

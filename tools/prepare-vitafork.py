@@ -4721,7 +4721,7 @@ returns.apply(replace)
 from vitafork import source_menus
 source_menus.apply(write,replace,modular)
 from vitafork import depth_rings
-depth_rings.apply(read,write,replace)
+depth_rings.apply(read,write,replace,modular)
 
 # Distinct preset feature version: older three-oscillator builds must reject
 # newer four-wavetable states rather than indexing beyond their old arrays.

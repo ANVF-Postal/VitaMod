@@ -4,6 +4,7 @@
 #include "modular_audio_editor.h"
 #include <cmath>
 #include "cable_geometry.h"
+#include "depth_layout.h"
 
 class AudioPatchOverlay : public OpenGlImageComponent {
  public:
@@ -64,7 +65,7 @@ class AudioPatchOverlay : public OpenGlImageComponent {
   // Place every incoming patch cable in authoring order. Choose an evenly
   // spaced ring first, then fill visible arcs near a clipped rack edge.
   using DepthRing=std::array<DepthTarget,vita_mod::AudioPlan::kModInputs>;
-  int depthRing(const vita_mod::Endpoint& endpoint,DepthRing& ring) const {
+  int depthRing(const vita_mod::Endpoint& endpoint,DepthRing& ring,std::vector<Rectangle<int>> reserved={}) const {
     auto* jack=find(endpoint);
     if(!jack || !jack->visible || jack->occluded || jack->parameter_radius<=0.f) return 0;
     int count=0;
@@ -76,26 +77,10 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     auto clip=jack->clip;
     int size=jlimit(22,36,int(std::round(getHeight()*.04f)));
     auto center=jack->parameter_text.isEmpty()?jack->position:jack->parameter_text.getCentre().toFloat();
-    float radius=jack->parameter_radius;
-    for(;size>=16;size-=2) {
-      int placed=0;
-      for(int layer=0;layer<3 && placed<count;++layer) {
-        float distance=radius+size*.63f+layer*(size+4.f);
-        auto tryPlace=[&](float angle) {
-          int x=int(std::round(center.x+std::cos(angle)*distance))-size/2;
-          int y=int(std::round(center.y+std::sin(angle)*distance))-size/2;
-          Rectangle<int> bounds(x,y,size,size);
-          if(!clip.contains(bounds) || (!lifted_.isEmpty() && lifted_id_!=endpoint.module && lifted_.intersects(bounds))) return;
-          for(int i=0;i<placed;++i) if(ring[i].bounds.expanded(2).intersects(bounds)) return;
-          ring[placed++].bounds=bounds;
-        };
-        int remaining=count-placed;
-        for(int j=0;j<remaining;++j) tryPlace(-.785398f+6.283185f*j/remaining);
-        for(int j=0;j<24 && placed<count;++j) tryPlace(-.785398f+6.283185f*j/24);
-      }
-      if(placed==count) return placed;
-    }
-    return 0;
+    if(!lifted_.isEmpty() && lifted_id_!=endpoint.module) reserved.push_back(lifted_);
+    auto bounds=vita_mod::depthLayout(center,jack->parameter_radius,clip,count,size,reserved);
+    for(int i=0;i<int(bounds.size());++i) ring[i].bounds=bounds[i];
+    return int(bounds.size());
   }
   bool depthTargetAt(Point<float> pos,DepthTarget& target,const vita_mod::Cable& preferred={}) const {
     for(const auto& jack:jacks_) if(jack.visible && !jack.occluded && jack.clip.contains(pos.roundToInt()) && jack.parameter_radius>0.f &&
