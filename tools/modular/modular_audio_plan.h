@@ -37,6 +37,8 @@ struct AudioPlan {
     bool operator==(const Input& b) const { return depth==b.depth && source==b.source && depth_source==b.depth_source; }
   };
   using ModBank=std::array<std::array<Input,kModInputs>,(kOscillators>kFilters?kOscillators:kFilters)>;
+  // One-based direct return pairing, independent of authoring order.
+  std::array<uint8_t,kOscillators> return_filter{};
   bool explicit_graph=false;
   std::array<uint32_t,kSources> routes{};
   std::array<uint8_t,kFilters> filter_order{};
@@ -82,7 +84,7 @@ struct AudioPlan {
   uint32_t destinations(int slot) const { return routes[slot]; }
   int order(int step) const { return filter_order[step]; }
   bool operator==(const AudioPlan& b) const {
-    return explicit_graph==b.explicit_graph && routes==b.routes && instances==b.instances &&
+    return return_filter==b.return_filter && explicit_graph==b.explicit_graph && routes==b.routes && instances==b.instances &&
       filter_order==b.filter_order && control_mask==b.control_mask &&
     amplitude==b.amplitude && pitch==b.pitch && phase==b.phase && cutoff==b.cutoff && wave_warp==b.wave_warp && spectral_warp==b.spectral_warp && filter_params==b.filter_params; }
 
@@ -107,6 +109,8 @@ struct AudioPlan {
       if(wave&bit) deps[i]|=modDependencies(wave_warp,i)&~bit;
       if(spectral&bit) deps[i]|=modDependencies(spectral_warp,i)&~bit;
     }
+    for(int i=0;i<kOscillators;++i) if(return_filter[i])
+      deps[i]&=~(1ull<<(kGenerators+return_filter[i]-1));
     return deps;
   }
   // Both signal routes and parameter modulation are dependencies.
@@ -129,6 +133,12 @@ struct AudioPlan {
       for(const auto& bank:filter_params) d|=modDependencies(bank,i);
       for(int s=0;s<kSources;++s)
         if(destinations(s)&filterBit(i)) d|=uint64_t(1ull<<s);
+    }
+    // The oscillator renders the paired filter in its inner loop. All other
+    // inputs to that filter must therefore be available before the oscillator.
+    for(int i=0;i<kOscillators;++i) if(return_filter[i]) {
+      int slot=kGenerators+return_filter[i]-1;
+      deps[i]=(deps[i]&~(1ull<<slot)) | (deps[slot]&~(1ull<<i));
     }
     return deps;
   }
@@ -271,6 +281,22 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
     next.routes[a.source]|=b.destination;
   }
   if(fx && !fx_to_master) return false;
+  std::array<bool,AudioPlan::kFilters> paired{};
+  for(const auto& c:state.cables) {
+    int source=bindings.at(c.from.module).source;
+    int dest=bindings.at(c.to.module).source;
+    if(source<AudioPlan::kGenerators || source>=AudioPlan::kSources ||
+       dest<0 || dest>=AudioPlan::kOscillators) continue;
+    int f=source-AudioPlan::kGenerators;
+    if(!(next.routes[dest]&AudioPlan::filterBit(f))) continue;
+    if(next.return_filter[dest]==f+1) continue;
+    if(paired[f] || next.return_filter[dest]) return false;
+    // A parameter feed from the carrier would need another sample dependency.
+    for(const auto& edge:state.cables)
+      if(edge.from.module==c.to.module && edge.to.module==c.from.module && edge.to.port!="in") return false;
+    paired[f]=true;
+    next.return_filter[dest]=uint8_t(f+1);
+  }
   // Retain old filter-only order accessor for the graph regression tests.
   std::array<int,AudioPlan::kFilters> indegree{};
   std::array<bool,AudioPlan::kFilters> done{};

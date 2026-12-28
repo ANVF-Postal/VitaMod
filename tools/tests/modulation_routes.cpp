@@ -20,8 +20,14 @@ int main() {
     auto matrix=state;
     Endpoint pitch{osc,"pitch"};
     auto sources=routeChoices(matrix,{},pitch,false);
-    assert(sources.size()==1+kControlSources); // self plus controls, no instantaneous filter return
-    for(auto& source:sources) assert(source.source.module!=filter);
+    assert(sources.size()==1+kControlSources); // the existing drive path prevents a paired return
+    AudioPlan delayed;
+    auto cycle=matrix;
+    assert(applyRouteChoice(cycle,{},{"Filter",{filter,"out"},pitch})==false); // drive also uses OSC
+    assert(editRoute(cycle,drive,13));
+    assert(applyRouteChoice(cycle,{},{"Filter",{filter,"out"},pitch}));
+    assert(compileAudioPlan(cycle,delayed) && delayed.return_filter[0]==1);
+    assert(!(delayed.dependencies()[0] & (1ull<<AudioPlan::kGenerators)));
     assert(applyRouteChoice(matrix,{},{"LFO",{},pitch,14}));
     auto added=matrix.cables.back();
     assert(added.amount==.5f && graphHasControlSource(matrix,"lfo_1"));

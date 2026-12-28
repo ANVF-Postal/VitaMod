@@ -1,0 +1,183 @@
+# VitaMod contributors. GPL-3.0-or-later.
+def apply(replace):
+    p='src/synthesis/framework/processor_router.cpp'
+    replace(p,'      if (processor==target && replacement) processor=replacement;', '''      if (processor==target) {
+        if (!replacement) continue; // prepare controls, defer the selected model
+        processor=replacement;
+      }''')
+    # Nested filter processors can be invoked on exactly one internal sample.
+    replace(p,'int processor_samples = normal_samples * processor->getOversampleAmount();',
+              'int processor_samples = num_samples==1 && getOversampleAmount()>1 ? 1 : normal_samples * processor->getOversampleAmount();')
+    p='src/synthesis/modules/filters_module.h'
+    replace(p,'      void preparePatch(int samples);','''      FilterModule* returnModule(int slot) {
+        return static_cast<FilterModule*>(getLocalProcessor(patchModule(slot)));
+      }
+      void preparePatch(int samples);''')
+    p='src/synthesis/modules/filter_module.h'
+    replace(p,'      Processor* modelProcessor(int model);','''      Processor* modelProcessor(int model);
+      struct ReturnPass {
+        FilterModule* module=nullptr;
+        Processor* model=nullptr; bool formant=false;
+        poly_float mix=0.f,delta=0.f;
+        PatchFilterSignals signals{};
+        static poly_float tick(void* context,int n,poly_float audio);
+      };
+      void beginReturn(ReturnPass& pass,PatchBatch* batch,int samples);''')
+    p='src/synthesis/modules/filter_module.cpp'
+    anchor='  void FilterModule::renderInstance(int num_samples,PatchBatch* batch) {'
+    replace(p,anchor,'''  void FilterModule::beginReturn(ReturnPass& pass,PatchBatch* batch,int samples) {
+    pass.module=this;
+    int model=static_cast<int>(roundf(filter_model_->value()));
+    if(model<0 || model>=constants::kNumFilterModels) model=constants::kDigital;
+    setModel(model,batch);
+    if(!isOn()) return;
+    pass.formant=model==constants::kFormant;
+    pass.model=batch->dsp[model].get();
+    processReplacing(samples,getLocalProcessor(modelProcessor(model)),nullptr);
+    pass.mix=batch->mix;
+    batch->mix=utils::clamp(filter_mix_->buffer[0],0.f,1.f);
+    pass.mix=utils::maskLoad(pass.mix,batch->mix,getResetMask(kReset));
+    pass.delta=(batch->mix-pass.mix)*(1.f/samples);
+  }
+
+  // The model owns its usual voice state. Present a one-sample window on
+  // its prepared inputs and restore shared ports before leaving the callback.
+  poly_float FilterModule::ReturnPass::tick(void* context,int n,poly_float audio) {
+    auto& pass=*static_cast<ReturnPass*>(context);
+    auto* module=pass.module;
+    auto* in=module->input(FilterModule::kAudio)->source;
+    in->buffer[n]+=audio;
+    auto dry=in->buffer[n];
+    auto* dsp=pass.model;
+    if(!dsp) return dry;
+    auto* reset=const_cast<Output*>(module->input(FilterModule::kReset)->source);
+    auto value=reset->trigger_value;
+    auto mask=reset->trigger_mask;
+    auto offset=reset->trigger_offset;
+    auto now=poly_int::equal(offset,poly_int(n));
+    reset->trigger_value=value & now;
+    reset->trigger_mask=mask & now;
+    reset->trigger_offset=0;
+    auto* out=module->output();
+    auto first=out->buffer[0];
+    // Keep the first sample intact for upstream consumers. Control-rate
+    // sources have only one valid element and must never be advanced.
+    Output* shifted[32];
+    int count=0;
+    if(n) for(int j=0;j<dsp->numInputs() && count<32;++j) {
+      auto* src=const_cast<Output*>(dsp->input(j)->source);
+      if(!src || src==reset || src==out || src->buffer_size<=n ||
+         (src->owner && src->owner->isControlRate())) continue;
+      bool seen=false;
+      for(int k=0;k<count;++k) if(shifted[k]==src) seen=true;
+      if(!seen) shifted[count++]=src;
+    }
+    for(int j=0;j<count;++j) shifted[j]->buffer+=n;
+    if(pass.formant) {
+      auto signals=pass.signals;
+      for(auto& s:signals) if(s.buffer) s.buffer+=n;
+      static_cast<FormantModule*>(dsp)->setPatchParameters(signals);
+    }
+    dsp->process(1);
+    auto wet=out->buffer[0];
+    for(int j=0;j<count;++j) shifted[j]->buffer-=n;
+    reset->trigger_value=value;
+    reset->trigger_mask=mask;
+    reset->trigger_offset=offset;
+    out->buffer[0]=first;
+    pass.mix+=pass.delta;
+    auto mix=pass.mix;
+    auto mod=module->patch_mix_;
+    if(mod.buffer) mix=utils::clamp(mix+utils::clamp(mod.buffer[n],-1.f,1.f)*mod.depth,0.f,1.f);
+    auto result=utils::interpolate(dry,wet,mix);
+    if(!utils::isFinite(result))
+      for(int j=0;j<poly_float::kSize;++j) if(!std::isfinite(result[j])) result.set(j,0.f);
+    out->buffer[n]=result;
+    return result;
+  }
+
+'''+anchor)
+    p='src/synthesis/producers/synth_oscillator.h'
+    replace(p,'        poly_float apply(poly_float value,int sample) const;', '''        const poly_float* delayed=nullptr;
+        const poly_float* scale=nullptr;
+        bool fixed=false;
+        float depth=0.f;
+        poly_float apply(poly_float value,int sample) const;''')
+    replace(p,'      struct FeedbackGains { FeedbackGain phase,pitch,level,wave,spectral; };','''      struct FeedbackGains {
+        FeedbackGain phase,pitch,level,wave,spectral;
+        void* context=nullptr;
+        poly_float (*tick)(void*,int,poly_float)=nullptr;
+        poly_float* history=nullptr;
+      };''')
+    replace(p,'return self_wave_depth_!=0.f ||','return feedback_gains_.tick || self_wave_depth_!=0.f ||')
+    p='src/synthesis/producers/synth_oscillator.cpp'
+    replace(p,'''    if(!buffer) return value;
+    return value*utils::clamp(buffer[held?0:sample],-1.f,1.f);''','''    if(buffer) value=value*utils::clamp(buffer[held?0:sample],-1.f,1.f);
+    if(delayed) {
+      auto term=*delayed*depth;
+      if(scale) term=term*utils::clamp(scale[fixed?0:sample],-1.f,1.f);
+      value+=term;
+    }
+    return value;''')
+    replace(p,'self_wave_depth_!=0.f || (patch_wave_', 'self_wave_depth_!=0.f || feedback_gains_.wave.delayed || (patch_wave_',3)
+    replace(p,'std::abs(self_wave_depth_)+','std::abs(self_wave_depth_)+std::abs(feedback_gains_.wave.depth)+',2)
+    replace(p,'if(self_spectral_depth_!=0.f) {','if(self_spectral_depth_!=0.f || feedback_gains_.spectral.delayed) {')
+    replace(p,'if(patch_sample>=0 && self_wave_depth_!=0.f)', 'if(patch_sample>=0 && (self_wave_depth_!=0.f || feedback_gains_.wave.delayed))')
+    replace(p,'if(self_pitch_semitones_==0.f && patch_pitch_', 'if(!feedback_gains_.pitch.delayed && self_pitch_semitones_==0.f && patch_pitch_')
+    replace(p,'self_pitch_semitones_!=0.f)', 'self_pitch_semitones_!=0.f || feedback_gains_.pitch.delayed)',3)
+    replace(p,'if(self_level_depth_!=0.f) {','if(self_level_depth_!=0.f || feedback_gains_.level.delayed) {')
+    replace(p,'        self_phase_history_=utils::clamp(levelled,-1.f,1.f)&active_voice_mask&~before_trigger;', '''        self_phase_history_=utils::clamp(levelled,-1.f,1.f)&active_voice_mask&~before_trigger;
+        if(feedback_gains_.tick) {
+          auto returned=feedback_gains_.tick(feedback_gains_.context,n,levelled);
+          *feedback_gains_.history=utils::clamp(returned,-1.f,1.f)&active_voice_mask&~before_trigger;
+        }''')
+    replace(p,'patch_phase_?(self_phase_cycles_!=0.f?', 'patch_phase_?((self_phase_cycles_!=0.f || feedback_gains_.phase.delayed)?')
+    p='src/synthesis/producers/synth_oscillator.h'
+    replace(p,'      void setFeedbackGains(', '      bool ownsReturnLevel() const { return feedback_gains_.level.delayed!=nullptr; }\n      void setFeedbackGains(')
+    p='src/synthesis/modules/dynamic_oscillator_processor.h'
+    replace(p,'      void setFeedbackGains(', '      bool ownsReturnLevel() const { return core() && core()->ownsReturnLevel(); }\n      void setFeedbackGains(')
+    p='src/synthesis/modules/producers_module.cpp'
+    replace(p,'if(level && self_level==0.f)', 'if(level && self_level==0.f && !dsp->ownsReturnLevel())')
+    p='src/standalone/main.cpp'
+    replace(p,'          ok=ok&&more_feedback;', '''          ok=ok&&more_feedback;
+          {
+            synth.loadInitPreset();
+            controls["osc_1_random_phase"]->set(0.f);
+            controls["osc_1_level"]->set(.85f);
+            controls["osc_1_unison_voices"]->set(1.f);
+            controls["filter_1_rack_present"]->set(1.f);
+            controls["filter_1_on"]->set(1.f);
+            controls["filter_1_cutoff"]->set(93.f);
+            controls["filter_1_mix"]->set(1.f);
+            controls["oversampling"]->set(0.f);
+            synth.checkOversampling();
+            PatchGraph loop;
+            auto a=loop.add(audioModule(Kind::Oscillator,0));
+            auto f=loop.add(audioModule(Kind::Filter,0));
+            auto out=loop.add(audioModule(Kind::Master));
+            Cable ret{{f,"out"},{a,"phase"},.35f};
+            bool valid=audioConnect(loop,a,f)&&audioConnect(loop,f,out)&&synth.setModularAudioGraph(loop.state());
+            double dry=motion();
+            valid=valid&&loop.connect(ret)&&synth.setModularAudioGraph(loop.state());
+            double wet=motion();
+            auto saved=synth.saveToJson();
+            GraphState recalled;
+            valid=valid&&synth.loadFromJson(saved)&&synth.getModularAudioGraph(recalled)&&recalled.cables==loop.state().cables;
+            double again=motion();
+            controls["filter_1_on"]->set(0.f);
+            double bypass=motion();
+            controls["filter_1_on"]->set(1.f);
+            bool models=true;
+            for(int model=0;model<vital::constants::kNumFilterModels;++model) {
+              controls["filter_1_model"]->set(float(model));
+              engine->allSoundsOff(); engine->noteOn(60,.6f,0,0); engine->noteOn(67,.7f,0,0);
+              float peak=livePeak();
+              models=models && peak>=0.f;
+            }
+            engine->allSoundsOff();
+            bool removed=synth.loadFromJson(saved)&&loop.disconnect(ret)&&synth.setModularAudioGraph(loop.state());
+            double restored=motion();
+            std::cout<<"Direct filter loop dry/wet/recall/bypass/removed/models "<<dry<<", "<<wet<<", "<<again<<", "<<bypass<<", "<<restored<<", "<<models<<newLine;
+            ok=ok&&valid&&removed&&models&&dry>0&&wet>0&&again>0&&bypass>0&&
+                std::abs(wet-dry)>dry*.01&&std::abs(restored-dry)<dry*.05;
+          }''')

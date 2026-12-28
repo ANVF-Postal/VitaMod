@@ -111,7 +111,19 @@ class PatchGraph {
     if (audio_route ? c.amount != 1.0f : !(c.amount >= -1.0f && c.amount <= 1.0f)) return false;
     for (const auto& edge : s.cables)
       if (edge.from == c.from && edge.to == c.to) return false;
-    if (!delayed_feedback && reachable(s, c.to.module, c.from.module)) return false;
+    if (!delayed_feedback && reachable(s, c.to.module, c.from.module)) {
+      // Only a direct, paired filter return may close a non-local loop.
+      // Accept either cable insertion order. The plan checks the full schedule.
+      bool pair=false;
+      for(const auto& other:s.cables) {
+        if(other.from.module!=c.to.module || other.to.module!=c.from.module) continue;
+        if(modulation && source->kind==Kind::Filter && dest->kind==Kind::Oscillator &&
+           other.to.port=="in" && c.from.port=="out") pair=true;
+        if(audio_route && source->kind==Kind::Oscillator && dest->kind==Kind::Filter &&
+           other.from.port=="out" && other.to.port!="in") pair=true;
+      }
+      if(!pair) return false;
+    }
     s.cables.push_back(c);
     return true;
   }

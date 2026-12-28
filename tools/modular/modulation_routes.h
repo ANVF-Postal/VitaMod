@@ -118,6 +118,10 @@ inline std::vector<RouteChoice> routeChoices(const GraphState& state,const Cable
     for(const auto& c:base.state().cables) if(c.to==choice.target) ++used;
     if(used>=AudioPlan::kModInputs) return;
     if(from.module && !base.canConnect({from,choice.target,.5f})) return;
+    if(from.module && (changeTarget || choice.control<0)) {
+      auto check=state;
+      if(!applyRouteChoice(check,original,choice)) return;
+    }
     result.push_back(std::move(choice));
   };
   for(const auto& m:state.modules) {

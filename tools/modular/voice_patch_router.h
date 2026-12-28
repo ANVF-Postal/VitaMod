@@ -43,6 +43,7 @@ class VoicePatchRouter : public SynthModule {
     // modulation source still runs, even if it has no ordinary audio route.
     uint64_t referenced=0;
     for(auto d:deps) referenced|=d;
+    for(auto paired:plan.return_filter) if(paired) referenced|=1ull<<(R::kGenerators+paired-1);
     for(int i=R::kGenerators;i<R::kSources;++i)
       if(plan.destinations(i) || (referenced&(1ull<<i))) active|=uint64_t(1ull<<i);
     for(int i=0;i<R::kOscillators;++i) if(core(i) && p->patchOscillatorActive(i)) {
@@ -87,6 +88,7 @@ class VoicePatchRouter : public SynthModule {
     // Single-cable paths preserve their exact previous math (including the
     // oscillator's conservative wavetable-bin choice); fan-in sums individual
     // signed, bounded contributions and clamps the normalized result.
+    int delayed=-1;
     auto modulation=[&](const R::ModBank& bank,int dest,int scratch,bool oscillator_bank=false)->ModSignal {
       const poly_float* samples[R::kModInputs]{};
       float depths[R::kModInputs]{};
@@ -99,7 +101,7 @@ class VoicePatchRouter : public SynthModule {
         int source_id=R::modSource(bank,dest,i);
         // The oscillator self source is delayed history within the oscillator,
         // never the current/previous block buffer managed by this router.
-        if(oscillator_bank && source_id==dest) continue;
+        if(oscillator_bank && (source_id==dest || source_id==delayed)) continue;
         const Output* control=source_id>=R::kSources?input(source_id-R::kSources)->source:nullptr;
         const poly_float* source=control?control->buffer:signal(source_id);
         float depth=depthAt(bank,dest,i);
@@ -117,7 +119,8 @@ class VoicePatchRouter : public SynthModule {
         }
       }
       if(!count) return {nullptr,0.f};
-      const bool feedback=oscillator_bank && selfDepth(bank,dest)!=0.f;
+      const bool feedback=oscillator_bank && (selfDepth(bank,dest)!=0.f ||
+          (delayed>=0 && (R::modDependencies(bank,dest)&(1ull<<delayed))));
       if(dynamic) {
         // Keep stereo and voice lanes independent. Read held controls only at zero.
         auto* result=scratch_[scratch]->buffer;
@@ -155,9 +158,32 @@ class VoicePatchRouter : public SynthModule {
       }
       return {result,1.f};
     };
+    uint32_t rendered=0;
+    auto prepareFilter=[&](int filter,FilterModule::ReturnPass* pass) {
+      int offset=pass?5:0;
+      auto cutoff=modulation(plan.cutoff,filter,offset);
+      PatchFilterSignals signals{};
+      for(int i=0;i<vita_mod::kFilterParams;++i) {
+        auto mod=modulation(plan.filter_params[i],filter,offset+i+1);
+        signals[i]={mod.buffer,mod.depth};
+      }
+      auto* batch=instances_->get(R::kGenerators+filter,*batch_);
+      if(pass) {
+        auto* module=f->returnModule(filter);
+        pass->signals=signals;
+        module->setPatchCutoff(cutoff.buffer,cutoff.depth*R::kCutoffDepthSemitones);
+        module->setPatchParameters(signals,batch);
+        module->beginReturn(*pass,batch,num_samples);
+      } else {
+        batch->return_owner=0;
+        f->processPatchFilter(batch,filter,num_samples,cutoff.buffer,cutoff.depth*R::kCutoffDepthSemitones,signals);
+      }
+    };
     for(int step=0;step<schedule.count;++step) {
       int slot=schedule.order[step];
+      auto destinations=plan.destinations(slot);
       if(slot<R::kOscillators) {
+        delayed=plan.return_filter[slot]?R::kGenerators+plan.return_filter[slot]-1:-1;
         auto pitch=modulation(plan.pitch,slot,0,true),phase=modulation(plan.phase,slot,1,true);
         auto level=modulation(plan.amplitude,slot,2,true);
         // Skip inactive inputs here too. A skipped dependency may not have rendered yet.
@@ -172,8 +198,46 @@ class VoicePatchRouter : public SynthModule {
         float levelSelf=selfDepth(plan.amplitude,slot,&feedback.level);
         float waveSelf=wave_on?selfDepth(plan.wave_warp,slot,&feedback.wave):0.f;
         float spectralSelf=spectral_on?selfDepth(plan.spectral_warp,slot,&feedback.spectral):0.f;
+        FilterModule::ReturnPass pass;
+        if(delayed>=0 && (schedule.runs&(1ull<<delayed))) {
+          auto* batch=instances_->get(delayed,*batch_);
+          auto connect=[&](const R::ModBank& bank,SynthOscillator::FeedbackGain& gain,float amount) {
+            for(int i=0;i<R::kModInputs;++i) if(R::modSource(bank,slot,i)==delayed) {
+              float depth=depthAt(bank,slot,i)*amount;
+              if(depth==0.f) return;
+              int scale=bank[slot][i].depth_source;
+              if(scale>8) {
+                const Output* control=input(scale-1)->source;
+                if(!control) return;
+                gain.scale=control->buffer;
+                gain.fixed=heldControl(control);
+              }
+              gain.delayed=&batch->delayed_output;
+              gain.depth=depth;
+              feedback.history=&batch->delayed_output;
+            }
+          };
+          connect(plan.phase,feedback.phase,R::kPhaseDepthCycles);
+          connect(plan.pitch,feedback.pitch,R::kPitchDepthSemitones);
+          connect(plan.amplitude,feedback.level,1.f);
+          if(wave_on) connect(plan.wave_warp,feedback.wave,1.f);
+          if(spectral_on) connect(plan.spectral_warp,feedback.spectral,1.f);
+          if(feedback.history) {
+            int filter=delayed-R::kGenerators;
+            auto previous=batch->last_model;
+            prepareFilter(filter,&pass);
+            if(batch->return_owner!=plan.instances[slot] || previous!=batch->last_model)
+              batch->delayed_output=0.f;
+            batch->return_owner=plan.instances[slot];
+            batch->delayed_output=batch->delayed_output & ~p->getResetMask(ProducersModule::kReset);
+            feedback.context=&pass;
+            feedback.tick=&FilterModule::ReturnPass::tick;
+            rendered|=R::filterBit(filter);
+            destinations&=~R::filterBit(filter);
+          }
+        }
         auto* dsp=core(slot);
-        const bool scaled=feedback.phase.buffer || feedback.pitch.buffer || feedback.level.buffer || feedback.wave.buffer || feedback.spectral.buffer;
+        const bool scaled=feedback.tick || feedback.phase.buffer || feedback.pitch.buffer || feedback.level.buffer || feedback.wave.buffer || feedback.spectral.buffer;
         if(scaled) dsp->setFeedbackGains(feedback);
         p->processPatchOscillator(dsp,slot,num_samples,pitch.buffer,pitch.depth*R::kPitchDepthSemitones,
           phase.buffer,phase.depth*R::kPhaseDepthCycles,level.buffer,level.depth,phaseSelf,
@@ -181,15 +245,9 @@ class VoicePatchRouter : public SynthModule {
         if(scaled) dsp->setFeedbackGains({});
       } else if(slot>=R::kGenerators) {
         int filter=slot-R::kGenerators;
-        auto cutoff=modulation(plan.cutoff,filter,0);
-        PatchFilterSignals signals{};
-        for(int i=0;i<vita_mod::kFilterParams;++i) {
-          auto mod=modulation(plan.filter_params[i],filter,i+1);
-          signals[i]={mod.buffer,mod.depth};
-        }
-        f->processPatchFilter(instances_->get(slot,*batch_),filter,num_samples,cutoff.buffer,cutoff.depth*R::kCutoffDepthSemitones,signals);
+        if(!(rendered&R::filterBit(filter))) prepareFilter(filter,nullptr);
       }
-      f->routePatchSignal(plan.destinations(slot),signal(slot),num_samples);
+      f->routePatchSignal(destinations,signal(slot),num_samples);
     }
   }
  private:
@@ -200,6 +258,6 @@ class VoicePatchRouter : public SynthModule {
   FiltersModule* filters_=nullptr;
   // Like Vital's existing output buffers, these are overwritten for each SIMD
   // voice batch, before use. No voice history is stored in scratch.
-  std::array<std::shared_ptr<Output>,1+vita_mod::kFilterParams> scratch_;
+  std::array<std::shared_ptr<Output>,6+vita_mod::kFilterParams> scratch_;
 };
 }

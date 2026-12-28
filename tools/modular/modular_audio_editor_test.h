@@ -46,12 +46,12 @@ inline bool modularAudioEditorSelfTest() {
     for(auto key:{"level","pitch","phase"}) {
       if(!has(targets,b,key) || !has(targets,a,key)) return false;
       auto filter_targets=compiledPatchDestinations(g.state(),{f,"out"});
-      if(!has(filter_targets,b,key) || has(filter_targets,a,key)) return false;
+      if(!has(filter_targets,b,key) || !has(filter_targets,a,key)) return false;
     }
     if(!has(targets,f,"cutoff")) return false;
     for(auto key:{"wave_warp","spectral_warp"}) {
       if(!has(targets,b,key) || !has(targets,a,key) ||
-          has(compiledPatchDestinations(g.state(),{f,"out"}),a,key)) return false;
+          !has(compiledPatchDestinations(g.state(),{f,"out"}),a,key)) return false;
     }
     for(auto key:{"distortion_type","spectral_morph_type"})
       if(has(targets,b,key) || g.connect({{a,"out"},{b,key},.5f})) return false;
