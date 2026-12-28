@@ -282,3 +282,35 @@
   std::cout<<"Shelf socket clipping and hit test "<<clipped<<newLine;
   ok=ok&&clipped;
 }
+{
+  using namespace vita_mod;
+  AudioPatchOverlay overlay;
+  overlay.setBounds(0,0,640,540);
+  AudioPatchOverlay::Jack target;
+  target.endpoint={1,"pitch"};
+  target.visible=true;
+  target.input=true;
+  target.parameter_radius=18.f;
+  target.clip={0,0,320,180};
+  bool good=true;
+  GraphState state;
+  AudioPatchOverlay::DepthRing ring{};
+  for(int count=1;count<=AudioPlan::kModInputs;++count) {
+    state.cables.push_back({{ModuleId(count+1),"out"},target.endpoint,count*.2f});
+    for(auto corner:{Point<float>(160,90),Point<float>(10,10),Point<float>(310,170),Point<float>(160,175)}) {
+      target.position=corner;
+      overlay.update(state,{target},{});
+      good=good && overlay.depthRing(target.endpoint,ring)==count;
+      for(int i=0;i<count;++i) {
+        good=good && ring[i].cable==state.cables[i] && target.clip.contains(ring[i].bounds) &&
+             !ring[i].bounds.contains(corner.roundToInt());
+        for(int j=0;j<i;++j) good=good && !ring[i].bounds.intersects(ring[j].bounds);
+      }
+    }
+  }
+  target.occluded=true;
+  overlay.update(state,{target},{});
+  good=good && overlay.depthRing(target.endpoint,ring)==0;
+  std::cout<<"Depth ring clip, identity and separation "<<good<<newLine;
+  ok=ok&&good;
+}

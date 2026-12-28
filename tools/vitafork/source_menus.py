@@ -100,3 +100,7 @@ void ModulationInterface::layoutSourceTabs()''')
             std::cout<<"Modulator menu presence and order "<<restored<<newLine;
             ok=ok&&restored;
           }''')
+    # Do not leave items from a previous menu in the right pane after removal.
+    replace(folder+'popup_browser.h','      explicit_actions_=selections.explicit_actions;', '''      right_list_->setSelections(PopupItems());
+      right_list_->resetScrollPosition();
+      explicit_actions_=selections.explicit_actions;''')
