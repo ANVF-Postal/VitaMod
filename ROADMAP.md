@@ -111,7 +111,9 @@ Both oscillator warp names now clip to the rack viewport. Scroll the labels behi
 
 ### Expandable modulation sources
 
-The editor still uses six envelopes, eight LFOs and four random generators. Separate editable instance identity from the bounded native control bank before increasing capacity. Preserve automation, source names and the selected output envelopes when reordering or deleting modules. Test cable scaling and matrix recall when a source is duplicated, deleted and replaced.
+In v1.32.0, right-click an envelope, LFO or random generator header and choose Duplicate. The copy appears immediately after its source if a free slot exists. It inherits parameter values and the LFO curve. Existing matrix routes, cable depth sources and OUT/FX envelope assignments stay with the original.
+
+Each rack entry has a patch-local ID independent of its position and native control name. Reusing a deleted slot allocates a new ID. Older presets receive IDs on load. Host automation and audio routes still address native controls. The current capacities remain six envelopes, eight LFOs and four random generators. Before expanding them, test private control banks, modulation fan-in, polyphonic CPU cost and automation recall.
 
 ## 5. Complete patch management
 
@@ -124,6 +126,15 @@ Support serial and parallel chains, sends, returns and explicit mixing. Define w
 ## 7. Add new modules
 
 Use gain, mixer and sample delay to verify extensibility. Follow with scaling and offset utilities, then resonators and exciters. Require persistence, automation, CPU and routing tests for every new type.
+
+### Ring modulator and four-quadrant multiplier
+
+Add a voice-local module with two audio inputs, A (carrier) and B (modulator), and one output. Either input can take an oscillator, sampler, filter or another module. A signal used for FM elsewhere can feed B directly.
+
+- At full depth and fully wet, ring modulation multiplies the signed signals A × B. In AM mode, map a normalized bipolar B to (1 + B) / 2 before multiplication.
+- Depth controls the modulation amount. Mix blends dry A with the processed output. For a linear multiplier these controls can overlap, so evaluate a single amount control before finalizing the panel.
+- Verify 440 Hz × 100 Hz sine inputs produce 340 Hz and 540 Hz with no residual carrier in full RM. Check phase inversion with B = −1, silence with B = 0, bypass, live disconnection, voice isolation and preset recall.
+- Keep this separate from oscillator warp algorithms. Use the graph’s existing cycle rules and require an explicit delay for feedback.
 
 ## Release checks
 

@@ -546,3 +546,51 @@
   ok=ok&&valid&&recall&&erased;
   synth.loadInitPreset();
 }
+{
+  using namespace vita_mod;
+  synth.loadInitPreset();
+  synth.setModulatorOrder("env_1,lfo_1,random_1,");
+  auto original=synth.modulatorId("lfo_1");
+  controls.at("env_1_attack")->set(.43f);
+  controls.at("lfo_1_frequency")->set(3.f);
+  controls.at("random_1_frequency")->set(2.f);
+  synth.getLfoSource(0)->initSquare();
+  auto square=synth.getLfoSource(0)->stateToJson();
+  PatchGraph rack;
+  auto carrier=rack.add(audioModule(Kind::Oscillator));
+  auto mod=rack.add(controlSourceModule(controlSourceIndex("random_1")));
+  auto out=rack.add(audioModule(Kind::Master));
+  Cable scaled{{mod,"out"},{carrier,"pitch"},.5f,controlSourceIndex("lfo_1")+1};
+  bool copied=original && audioConnect(rack,carrier,out) && rack.connect(scaled) &&
+    synth.setModularAudioGraph(rack.state()) && synth.connectModulation("lfo_1","osc_1_pan") &&
+    synth.copyModulatorSettings("env_1","env_2") && synth.copyModulatorSettings("lfo_1","lfo_2") &&
+    synth.copyModulatorSettings("random_1","random_2") && !synth.copyModulatorSettings("lfo_1","env_3") &&
+    controls.at("env_2_attack")->value()==.43f && controls.at("lfo_2_frequency")->value()==3.f &&
+    controls.at("random_2_frequency")->value()==2.f && synth.getLfoSource(1)->stateToJson()==square;
+  synth.setModulatorOrder("env_1,env_2,lfo_1,lfo_2,random_1,random_2,");
+  auto duplicate=synth.modulatorId("lfo_2");
+  controls.at("env_2_rack_present")->set(1.f);
+  controls.at("out_envelope")->set(1.f);
+  controls.at("fx_envelope")->set(0.f);
+  synth.setModulatorOrder("lfo_2,random_2,lfo_1,env_2,env_1,random_1,");
+  auto saved=synth.saveToJson();
+  synth.loadInitPreset();
+  GraphState graph;
+  bool kept=duplicate && duplicate!=original && synth.loadFromJson(saved) &&
+    synth.modulatorId("lfo_1")==original && synth.modulatorId("lfo_2")==duplicate &&
+    !synth.copyModulatorSettings("lfo_1","lfo_2") && synth.getModularAudioGraph(graph) &&
+    graph.cables==rack.state().cables && synth.getSourceConnections("lfo_2").empty() &&
+    synth.getSourceConnections("lfo_1").size()==1 && controls.at("out_envelope")->value()==1.f &&
+    controls.at("fx_envelope")->value()==0.f;
+  synth.setModulatorOrder("random_2,lfo_1,env_2,env_1,random_1,");
+  synth.resetLfoShape("lfo_2");
+  synth.setModulatorOrder("lfo_2,random_2,lfo_1,env_2,env_1,random_1,");
+  bool fresh=synth.modulatorId("lfo_2")!=duplicate && synth.modulatorId("lfo_1")==original &&
+    synth.getLfoSource(1)->getName()=="Triangle" && synth.getLfoSource(0)->getName()=="Square";
+  saved.erase("vitamod_modulator_ids");
+  bool legacy=synth.loadFromJson(saved) && synth.modulatorId("lfo_1") && synth.modulatorId("lfo_2") &&
+    synth.modulatorId("lfo_1")!=synth.modulatorId("lfo_2");
+  std::cout<<"Modulator copy, recall, reuse and migration "<<copied<<" "<<kept<<" "<<fresh<<" "<<legacy<<newLine;
+  ok=ok&&copied&&kept&&fresh&&legacy;
+  synth.loadInitPreset();
+}
