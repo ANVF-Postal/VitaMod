@@ -762,3 +762,31 @@
   ok=ok&&valid;
   synth.loadInitPreset();
 }
+// ENV 2 keeps the note alive on FX while ENV 1 controls the audible bus.
+{
+  using namespace vita_mod;
+  synth.loadInitPreset();
+  PatchGraph graph;
+  auto osc=graph.add(audioModule(Kind::Oscillator));
+  auto master=graph.add(audioModule(Kind::Master));
+  bool valid=audioConnect(graph,osc,master)&&synth.setModularAudioGraph(graph.state());
+  controls.at("fx_envelope")->set(1.f);
+  controls.at("out_envelope")->set(0.f);
+  controls.at("env_1_attack")->set(0.f);
+  controls.at("env_1_decay")->set(0.f);
+  controls.at("env_1_sustain")->set(1.f);
+  engine->allSoundsOff();
+  engine->noteOn(60,.7f,0,0);
+  float held=livePeak();
+  controls.at("env_1_sustain")->set(0.f);
+  for(int i=0;i<64;++i) engine->process(64);
+  float muted=livePeak();
+  controls.at("env_1_sustain")->set(1.f);
+  float restored=livePeak();
+  valid=valid && held>.001f && muted>=0.f && muted<.001f && restored>.001f &&
+        engine->getNumActiveVoices()==1;
+  std::cout<<"Held sustain automation "<<valid<<" "<<held<<" "<<muted<<" "<<restored<<newLine;
+  ok=ok&&valid;
+  engine->allSoundsOff();
+  synth.loadInitPreset();
+}

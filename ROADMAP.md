@@ -155,3 +155,7 @@ Exercise multiple sample rates, host buffer sizes, voice counts, long editing se
 ### Disconnected oscillator paths
 
 Skip oscillator DSP outside the active paths to FX and OUT. Follow filter inputs, modulation, native FM/RM and paired returns. Sleeping oscillators stop advancing phase and clear feedback. Voice tracking, envelopes, sampler preparation and effects still have a cost. Benchmark eight enabled oscillators connected and unplugged with held notes.
+
+### Flat envelope sections
+
+Keep the six host envelopes available during held notes. Reuse a single curve value across a section only when every SIMD lane stays constant. Advance position normally and check sustain automation down to silence and back on the same note. This optimization also applies to native presets.

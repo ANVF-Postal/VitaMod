@@ -41,3 +41,21 @@ def apply(read,write,replace):
     if(!(mask|previous_patch_control_mask_)) return;''')
     replace(p,'      // Envelopes already run continuously for the terminal selectors.',
             '      // Envelopes are handled separately above.')
+    # Keep every player tracking notes and automation. Only skip redundant
+    # curve evaluations when every SIMD lane stays flat for this section.
+    replace('src/synthesis/modulators/envelope.cpp','''    poly_float power_change = delta_power * num_samples;
+    poly_float position_change = delta_position * num_samples;''','''    // A held voice may share a SIMD vector with a moving voice. A lane
+    // is constant at equal endpoints or at a fixed curve position and
+    // power. Sustain automation must still interpolate sample by sample.
+    if (num_samples >= 4) {
+      poly_mask moving = poly_float::notEqual(start, end) &
+                         (poly_float::notEqual(position, 1.0f) |
+                          poly_float::notEqual(delta_power, 0.0f) |
+                          poly_float::lessThan(delta_position, 0.0f));
+      if (!(moving | poly_float::notEqual(delta_end, 0.0f)).anyMask()) {
+        poly_float value = utils::interpolate(start, end, futils::powerScale(position, power));
+        for (int i = from; i < to; ++i)
+          audio_out[i] = value;
+        return utils::clamp(position + delta_position * num_samples, 0.0f, 1.0f);
+      }
+    }''')
