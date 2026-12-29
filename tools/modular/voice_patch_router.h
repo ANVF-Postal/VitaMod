@@ -30,7 +30,8 @@ class VoicePatchRouter : public SynthModule {
       return state?static_cast<DynamicOscillatorProcessor*>(state->dsp[0].get()):nullptr;
     };
     const bool has_sampler=plan.instances[R::kOscillators]!=0;
-    p->preparePatch(num_samples,has_sampler);
+    const bool second=plan.instances[R::kOscillators+1]!=0;
+    p->preparePatch(num_samples,has_sampler,second);
     f->preparePatch(num_samples);
     uint64_t wave_enabled=0,spectral_enabled=0;
     for(int i=0;i<R::kOscillators;++i) {
@@ -40,6 +41,7 @@ class VoicePatchRouter : public SynthModule {
     }
     auto deps=plan.renderDependencies(wave_enabled,spectral_enabled);
     uint64_t active=has_sampler?(1ull<<R::kOscillators):0;
+    if(second) active|=1ull<<(R::kOscillators+1);
     // Do not render a filter with no consumer. A filter used solely as a
     // modulation source still runs, even if it has no ordinary audio route.
     uint64_t referenced=0;

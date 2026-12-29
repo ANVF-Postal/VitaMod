@@ -2,6 +2,7 @@
 #pragma once
 #include "rack_drag_order.h"
 #include <limits>
+#include "voice_capacity.h"
 
 namespace vita_mod {
 constexpr int kVoiceRowBreak=-1;
@@ -13,7 +14,8 @@ inline std::string encodeVoiceRack(const std::vector<int>& order,int generators)
   std::string result="v2:";
   for(int id:order) {
     if(id==kVoiceRowBreak) result+="|";
-    else if(id==generators-1) result+="s";
+    else if(generators==kOscillatorCapacity+2 && id==kOscillatorCapacity) result+="s";
+    else if(id==generators-1) result+=(generators==kOscillatorCapacity+2?"s2":"s");
     else if(id<generators) result+="o"+std::to_string(id+1);
     else result+="f"+std::to_string(id-generators+1);
     result+=",";
@@ -23,7 +25,8 @@ inline std::string encodeVoiceRack(const std::vector<int>& order,int generators)
 inline std::vector<int> decodeVoiceRack(const std::string& text,const std::string& gen,
                                        const std::string& fil,int generators,int filters) {
   std::vector<int> order;
-  const int sampler=generators-1;
+  const bool dual=generators==kOscillatorCapacity+2;
+  const int sampler=generators-(dual?2:1);
   if(text.compare(0,3,"v2:")==0) {
     size_t pos=3;
     while(pos<text.size()) {
@@ -31,6 +34,7 @@ inline std::vector<int> decodeVoiceRack(const std::string& text,const std::strin
       if(end==std::string::npos) end=text.size();
       char type=text[pos++];
       if(type=='|' && pos==end) order.push_back(kVoiceRowBreak);
+      else if(dual && type=='s' && end==pos+1 && text[pos]=='2') order.push_back(sampler+1);
       else if(type=='s' && pos==end) order.push_back(sampler);
       else if((type=='o'||type=='f') && end>pos && end-pos<=3) {
         int slot=0;
@@ -54,6 +58,7 @@ inline std::vector<int> decodeVoiceRack(const std::string& text,const std::strin
   // Legacy split order is a fallback for missing cards. Slot 9 was sampler.
   for(int i:decodeRackSlots(gen,9)) order.push_back(i==8?sampler:i);
   for(int i=8;i<sampler;++i) order.push_back(i);
+  if(dual) order.push_back(sampler+1);
   for(int i:decodeRackSlots(fil,filters)) order.push_back(generators+i);
   std::vector<int> result;
   for(int id:order) {

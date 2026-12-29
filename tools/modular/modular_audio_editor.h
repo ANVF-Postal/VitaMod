@@ -11,7 +11,7 @@ inline Module audioModule(Kind kind, int index=0) {
       m.host_binding="osc_"+std::to_string(index+1); m.name="OSC "+std::to_string(index+1);
       m.rack="generators"; m.ports={{"out",PortKind::AudioOut},{"level",PortKind::Parameter,true},{"pitch",PortKind::Parameter,true},{"phase",PortKind::Parameter,true},{"wave_warp",PortKind::Parameter,true},{"spectral_warp",PortKind::Parameter,true}}; break;
     case Kind::Sampler:
-      m.host_binding="sample"; m.name="SAMPLER"; m.rack="generators"; m.ports={{"out",PortKind::AudioOut}}; break;
+      m.host_binding=index==1?"smp2":"sample"; m.name=index==1?"SAMPLER 2":"SAMPLER"; m.rack="generators"; m.ports={{"out",PortKind::AudioOut}}; break;
     case Kind::Filter:
       m.host_binding="filter_"+std::to_string(index+1); m.name="FILTER "+std::to_string(index+1);
       m.rack="filters"; m.ports={{"in",PortKind::AudioIn},{"out",PortKind::AudioOut},{"cutoff",PortKind::Parameter,true}};
@@ -97,7 +97,7 @@ inline bool convertLegacyAudio(const LegacyAudioRouting& legacy, GraphState& res
   std::array<ModuleId,AudioPlan::kGenerators> sources{};
   std::array<ModuleId,AudioPlan::kFilters> filters{};
   for(int i=0;i<AudioPlan::kGenerators;++i)
-    if(legacy.generator_present[i]) sources[i]=g.add(audioModule(i==AudioPlan::kOscillators?Kind::Sampler:Kind::Oscillator,i));
+    if(legacy.generator_present[i]) sources[i]=g.add(i>=AudioPlan::kOscillators?audioModule(Kind::Sampler,i-AudioPlan::kOscillators):audioModule(Kind::Oscillator,i));
   for(int i=0;i<AudioPlan::kFilters;++i)
     if(legacy.filter_present[i]) filters[i]=g.add(audioModule(Kind::Filter,i));
   auto fx=g.add(audioModule(Kind::FxLane));

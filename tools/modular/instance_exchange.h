@@ -33,7 +33,7 @@ class InstanceExchange {
     unsigned added=0;
     for(int i=0;i<AudioPlan::kSources;++i) {
       auto id=plan.instances[i];
-      if(!id || i==AudioPlan::kOscillators) continue;
+      if(!id || (i>=AudioPlan::kOscillators && i<AudioPlan::kGenerators)) continue;
       auto& item=next.entries[i];
       if(!fresh) item=latest_.entries[i];
       if(item && item->id==id && int(item->voices.size())==batches) continue;

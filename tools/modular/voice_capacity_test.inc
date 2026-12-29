@@ -386,3 +386,57 @@
   ok=ok&&good;
   synth.loadInitPreset();
 }
+{
+  using namespace vita_mod;
+  synth.loadInitPreset();
+  auto* a=synth.getSample();
+  auto* b=synth.getSecondSample();
+  std::vector<float> tone(4096);
+  for(int i=0;i<4096;++i) tone[i]=.65f*std::sin(.06f*i);
+  a->loadSample(tone.data(),4096,44100);
+  a->setName("Primary");
+  for(int i=0;i<4096;++i) tone[i]=.45f*std::sin(.14f*i);
+  b->loadSample(tone.data(),4096,44100);
+  b->setName("Independent");
+  PatchGraph players;
+  auto first=players.add(audioModule(Kind::Sampler));
+  auto second=players.add(audioModule(Kind::Sampler,1));
+  auto left=players.add(audioModule(Kind::Filter,0));
+  auto right=players.add(audioModule(Kind::Filter,1));
+  auto out=players.add(audioModule(Kind::Master));
+  bool paired=a!=b && patchOnlyParameter("smp2_level") && audioConnect(players,first,left) &&
+      audioConnect(players,second,right) && audioConnect(players,left,out) && audioConnect(players,right,out) &&
+      synth.setModularAudioGraph(players.state());
+  controls.at("filter_1_on")->set(0.f);
+  controls.at("filter_2_on")->set(0.f);
+  controls.at("sample_on")->set(1.f);
+  controls.at("smp2_on")->set(0.f);
+  float one=rawNotePeak();
+  controls.at("sample_on")->set(0.f);
+  controls.at("smp2_on")->set(1.f);
+  controls.at("smp2_transpose")->set(7.f);
+  float two=rawNotePeak();
+  controls.at("sample_on")->set(1.f);
+  paired=paired && players.reorder(second,0,ReorderPolicy::PreserveWiring)==EditResult::Changed &&
+         synth.setModularAudioGraph(players.state());
+  auto saved=synth.saveToJson();
+  synth.loadInitPreset();
+  GraphState loaded;
+  bool recall=synth.loadFromJson(saved) && synth.getModularAudioGraph(loaded) &&
+      loaded.cables==players.state().cables && a->getName()=="Primary" && b->getName()=="Independent" &&
+      controls.at("smp2_transpose")->value()==7.f && controls.at("sample_transpose")->value()==0.f;
+  engine->noteOn(60,.7f,0,0);
+  float together=livePeak();
+  bool survived=players.erase(first)==EditResult::Changed && synth.setModularAudioGraph(players.state());
+  synth.resetRemovedSampler();
+  float alone=livePeak();
+  engine->allSoundsOff();
+  survived=survived && b->getName()=="Independent" && controls.at("smp2_on")->value()==1.f &&
+      players.erase(second)==EditResult::Changed && synth.setModularAudioGraph(players.state());
+  synth.resetRemovedSampler(true);
+  survived=survived && !synth.saveToJson()["settings"].count("smp2_asset");
+  std::cout<<"Dual sampler routing, recall, deletion "<<paired<<" "<<recall<<" "<<survived
+           <<" peaks "<<one<<" "<<two<<" "<<together<<" "<<alone<<newLine;
+  ok=ok && paired && recall && survived && one>.001f && two>.001f && together>.001f && alone>.001f;
+  synth.loadInitPreset();
+}

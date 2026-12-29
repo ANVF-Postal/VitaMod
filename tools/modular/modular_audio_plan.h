@@ -23,7 +23,7 @@ inline int filterParamIndex(const std::string& key) {
 // Stable module IDs and parameter names are resolved on the authoring
 // thread. Only indices into the prepared voice pool reach the callback.
 struct AudioPlan {
-  static constexpr int kOscillators=kOscillatorCapacity,kGenerators=kOscillators+1,
+  static constexpr int kOscillators=kOscillatorCapacity,kGenerators=kOscillators+2,
                        kFilters=kFilterCapacity,kSources=kGenerators+kFilters;
   static constexpr int kModInputs=4,kAllSources=kSources+kControlSources;
   static_assert(kSources<64 && kFilters<=30 && kAllSources<255 && kControlSources<=64,"Voice pool exceeds resource budget");
@@ -207,6 +207,8 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
       if(b.source<0) return false;
     } else if(m.kind==Kind::Sampler && m.scope==Scope::Voice && m.host_binding=="sample")
       b.source=AudioPlan::kOscillators;
+    else if(m.kind==Kind::Sampler && m.scope==Scope::Voice && m.host_binding=="smp2")
+      b.source=AudioPlan::kOscillators+1;
     else if(m.kind==Kind::Filter && m.scope==Scope::Voice) {
       for(int i=0;i<AudioPlan::kFilters;++i) if(m.host_binding=="filter_"+std::to_string(i+1)) {
         b.source=AudioPlan::kGenerators+i; b.destination=AudioPlan::filterBit(i);
