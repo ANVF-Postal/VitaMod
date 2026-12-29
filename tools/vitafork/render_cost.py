@@ -44,16 +44,12 @@ def apply(read,write,replace):
     # Keep every player tracking notes and automation. Only skip redundant
     # curve evaluations when every SIMD lane stays flat for this section.
     replace('src/synthesis/modulators/envelope.cpp','''    poly_float power_change = delta_power * num_samples;
-    poly_float position_change = delta_position * num_samples;''','''    // A held voice may share a SIMD vector with a moving voice. A lane
-    // is constant at equal endpoints or at a fixed curve position and
-    // power. Sustain automation must still interpolate sample by sample.
+    poly_float position_change = delta_position * num_samples;''','''    // A held voice may share a SIMD vector with a moving voice. Only reuse
+    // equal endpoints. Re-evaluating the curve at position one can round
+    // differently under fast math. Keep sustain automation sample accurate.
     if (num_samples >= 4) {
-      poly_mask moving = poly_float::notEqual(start, end) &
-                         (poly_float::notEqual(position, 1.0f) |
-                          poly_float::notEqual(delta_power, 0.0f) |
-                          poly_float::lessThan(delta_position, 0.0f));
-      if (!(moving | poly_float::notEqual(delta_end, 0.0f)).anyMask()) {
-        poly_float value = utils::interpolate(start, end, futils::powerScale(position, power));
+      if (!(poly_float::notEqual(start, end) | poly_float::notEqual(delta_end, 0.0f)).anyMask()) {
+        poly_float value = start;
         for (int i = from; i < to; ++i)
           audio_out[i] = value;
         return utils::clamp(position + delta_position * num_samples, 0.0f, 1.0f);
