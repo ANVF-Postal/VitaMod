@@ -75,6 +75,22 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+      - name: Compare pinned Vital and patch mode on the same runner
+        shell: pwsh
+        run: |
+          python tools/prepare-vitafork.py vital-fork reference --reference
+          if ($LASTEXITCODE -ne 0) { throw "Reference preparation failed" }
+          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
+          & $msbuild reference/standalone/builds/vs19/Vial.sln /m:2 /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /verbosity:minimal
+          if ($LASTEXITCODE -ne 0) { throw "Reference compilation failed" }
+          foreach ($tree in 'reference','fork-build-source','fork-build-source','reference') {
+            $exe = Resolve-Path "$tree/standalone/builds/vs19/x64/Release/App/VitaMod.exe"
+            $process = Start-Process -FilePath $exe -ArgumentList '--engine-benchmark' -PassThru -RedirectStandardOutput timing.txt
+            if (!$process.WaitForExit(90000)) { $process.Kill(); throw "Benchmark timed out" }
+            Get-Content timing.txt
+            if ($process.ExitCode -ne 0 -or !(Select-String -Path timing.txt -Pattern 'Benchmark passed' -Quiet)) { throw "Benchmark failed" }
+          }
+
   vst3:
     runs-on: windows-2022
     timeout-minutes: 40

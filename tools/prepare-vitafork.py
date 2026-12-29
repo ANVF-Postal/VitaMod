@@ -15,6 +15,7 @@ from vitafork import capacity as pool_config, instances as instance_config, dyna
 parser = argparse.ArgumentParser()
 parser.add_argument("source", type=Path)
 parser.add_argument("destination", type=Path)
+parser.add_argument("--reference",action="store_true",help="Stop before engine changes for offline performance comparisons")
 args = parser.parse_args()
 source, root = args.source.resolve(), args.destination.resolve()
 assert source != root and not root.exists(), "Use a fresh destination"
@@ -161,6 +162,18 @@ p = "src/interface/editor_sections/about_section.cpp"
 replace(p,'"VIAL"','"VITAMOD"')
 replace(p,'String("Check for updates")','String("Offline build")')
 replace(p,'check_for_updates_->addListener(this);','check_for_updates_->setEnabled(false);')
+def install_comparison(patch):
+    path="src/standalone/main.cpp"
+    marker='      else if (command.contains(" --help ") || command.contains(" -h ")) {'
+    harness=(Path(__file__).parent/"modular/engine_benchmark.inc").read_text()
+    if patch:
+        harness="#define VITAMOD_COMPARE_PATCH 1\n"+harness+"#undef VITAMOD_COMPARE_PATCH\n"
+    replace(path,marker,harness+marker)
+
+if args.reference:
+    install_comparison(False)
+    raise SystemExit(0)
+
 # Replace logo graphics with original simple geometric VM mark, including the
 # compiled binary resources. Retain upstream identifier names for source ABI.
 svg_prefix = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
@@ -4759,6 +4772,7 @@ assert "firebase_" not in read("standalone/builds/vs19/Vial_App.vcxproj").split(
 assert "NO_AUTH=1" in read("standalone/builds/vs19/Vial_App.vcxproj")
 # Report potential unintended network call sites in project-owned source.
 calls=re.compile(r"\b(?:launchInDefaultBrowser|downloadToFile|readEntireTextStream|createInputStream|WebInputStream)\s*\(")
+install_comparison(True)
 findings=[]
 for file in sorted((root/"src").rglob("*")):
     if file.suffix not in {".cpp",".h"}:continue
@@ -4771,3 +4785,4 @@ if findings:
     raise SystemExit("Offline source gate failed; review remaining calls.")
 (root/"VITAMOD-BUILD.txt").write_text("VitaMod experimental offline standalone and VST3.\nUpstream 636ca0ef517a4db087a6a08a6a8a5e704e21f836; see original LICENSE and source headers.\n",encoding="utf-8")
 print("Offline standalone and VST3 source prepared:",root)
+
