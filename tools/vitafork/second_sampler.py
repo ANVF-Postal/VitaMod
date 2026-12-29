@@ -165,3 +165,6 @@ vital::Sample* SynthBase::getSample() {''')
       };
       if(!validChannel("samples") || (asset.count("samples_stereo") && !validChannel("samples_stereo"))) return false;
     }''')
+    replace('src/interface/editor_sections/synthesis_interface.cpp',
+            'if(i!=vital::kNumOscillators && voicePresent(i)) ++used;',
+            'if((i<vital::kNumOscillators || i>=kGenerators) && voicePresent(i)) ++used;')

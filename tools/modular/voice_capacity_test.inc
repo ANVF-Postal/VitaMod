@@ -248,7 +248,8 @@
   auto component=std::make_unique<RackWindowTest>(&synth);
   auto* ui=component->getGui();
   auto initial=ui->getAllSliders();
-  bool lazy=initial.count("osc_1_level") && !initial.count("osc_24_level") &&
+  bool lazy=initial.count("sample_level") && initial.count("smp2_level") &&
+            initial.at("sample_level")!=initial.at("smp2_level") && initial.count("osc_1_level") && !initial.count("osc_24_level") &&
             !initial.count("filter_24_cutoff");
   bool loaded=synth.loadFromJson(high_patch);
   component->updateFullGui();
@@ -396,6 +397,19 @@
 {
   using namespace vita_mod;
   synth.loadInitPreset();
+  auto rackOrder=decodeVoiceRack("v2:s2,f1,s,o1,","","",AudioPlan::kGenerators,AudioPlan::kFilters);
+  bool rackOk=rackOrder.size()==AudioPlan::kSources && rackOrder[0]==AudioPlan::kOscillators+1 &&
+      rackOrder[1]==AudioPlan::kGenerators && rackOrder[2]==AudioPlan::kOscillators &&
+      decodeVoiceRack(encodeVoiceRack(rackOrder,AudioPlan::kGenerators),"","",AudioPlan::kGenerators,AudioPlan::kFilters)==rackOrder;
+  PatchGraph fullRack;
+  fullRack.add(audioModule(Kind::Master));
+  fullRack.add(audioModule(Kind::Sampler));
+  fullRack.add(audioModule(Kind::Sampler,1));
+  for(int i=0;i<kVoiceBudget;++i) fullRack.add(audioModule(Kind::Oscillator,i));
+  AudioPlan fullPlan;
+  rackOk=rackOk && compileAudioPlan(fullRack.state(),fullPlan);
+  std::cout<<"Dual sampler rack order and voice capacity "<<rackOk<<newLine;
+  ok=ok&&rackOk;
   auto* a=synth.getSample();
   auto* b=synth.getSecondSample();
   std::vector<float> tone(4096);
