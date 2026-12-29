@@ -350,3 +350,39 @@
   std::cout<<"Cable hit "<<picked<<newLine;
   ok=ok&&picked;
 }
+{
+  using namespace vita_mod;
+  synth.loadInitPreset();
+  PatchGraph rack;
+  auto out=rack.add(audioModule(Kind::Master));
+  auto player=rack.add(audioModule(Kind::Sampler));
+  bool changed=false;
+  bool good=out && player && audioConnect(rack,player,out) && synth.setModularAudioGraph(rack.state());
+  controls.at("sample_on")->set(1.f);
+  controls.at("sample_transpose")->set(17.f);
+  controls.at("osc_1_distortion_type")->set(float(vital::SynthOscillator::kFmSample));
+  controls.at("osc_2_distortion_type")->set(float(vital::SynthOscillator::kRmSample));
+  controls.at("osc_3_distortion_type")->set(float(vital::SynthOscillator::kBend));
+  auto before=synth.saveToJson();
+  good=good && editAudioSlot(rack,audioModule(Kind::Sampler),false,changed) && changed &&
+       rack.state().cables.empty() && synth.setModularAudioGraph(rack.state());
+  synth.resetRemovedSampler();
+  good=good && controls.at("sample_on")->value()==0.f && controls.at("sample_transpose")->value()==0.f &&
+       controls.at("osc_1_distortion_type")->value()==0.f && controls.at("osc_2_distortion_type")->value()==0.f &&
+       controls.at("osc_3_distortion_type")->value()==float(vital::SynthOscillator::kBend);
+  GraphState state;
+  AudioPlan plan;
+  auto empty=synth.saveToJson();
+  good=good && synth.loadFromJson(before) && controls.at("sample_transpose")->value()==17.f &&
+       synth.getModularAudioGraph(state) && boundModule(state,audioModule(Kind::Sampler))==player &&
+       synth.loadFromJson(empty) && synth.getModularAudioGraph(state) && compileAudioPlan(state,plan) &&
+       !plan.instances[AudioPlan::kOscillators] && state.cables.empty();
+  good=good && editAudioSlot(rack,audioModule(Kind::Sampler),true,changed) && changed &&
+       boundModule(rack.state(),audioModule(Kind::Sampler))!=player && rack.state().cables.empty();
+  empty["synth_version"]="1.28.0";
+  good=good && synth.loadFromJson(empty) && synth.getModularAudioGraph(state) &&
+       boundModule(state,audioModule(Kind::Sampler)) && state.cables.empty();
+  std::cout<<"Sampler removal, reset, recall and legacy migration "<<good<<newLine;
+  ok=ok&&good;
+  synth.loadInitPreset();
+}

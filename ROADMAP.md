@@ -79,9 +79,11 @@ Hover a patched parameter to see a separate dial for each cable. Native rotary m
 
 The matrix and patch menus now use the rack's current envelopes, LFOs, random generators and macros. Performance controls stay available. A preset stores the ordered modulator names so that a newly added, unused LFO is retained. Older presets still reveal modulators referenced by routes and controls.
 
-### Remaining work
+### Rack editing (v1.28.0)
 
-Extend the direct oscillator → filter → same oscillator modulation path. Feeding that filter back into pitch, phase, level or warp closes an instantaneous dependency in the current block scheduler. Preserve existing feed-forward filter modulation. Introduce an explicit delayed return that reads the previous internal sample for each voice before writing the next filter output. Avoid tying the delay to the host buffer size. Keep the existing spectral warp refresh cadence.
+Left-click a module choice to follow the added card or right-click to keep the picker in place. Middle-click a cable to disconnect it. Right-click a modulation dial for Disconnect and depth options.
+
+### Feedback validation
 
 Test zero and signed depths, external modulation mixed with feedback, unison, oversampling, voice stealing, filter bypass, deletion and preset recall. Verify that removing the return restores the ordinary path and that no history leaks across notes.
 
@@ -89,9 +91,9 @@ Define delayed edges, read/write order and reset behavior before exposing arbitr
 
 ### Sampler ownership before patch migration
 
-The rack currently forces the sampler to be present. The audio plan reserves one source, the producer owns one sample player and the oscillator's sample FM/RM input uses that player's raw signal.
+In v1.29.0, enable Patch mode and right-click the sampler grip to remove the player. Save and reopen with no sampler. Add Module → Sampler creates an enabled player with the default sound and no cables. Deletion clears native sample modulation and switches sample FM/RM oscillators to None. Legacy patches retain their implicit player and original automation names.
 
-Make samplers independently addable and removable in Patch mode. Give each instance a stable identity, sample reference, playback state, controls, output and independent routing. Deleting the final sampler must leave an empty rack possible. Resolve sample FM/RM references explicitly. Do not reconnect to a different sample after reordering or reusing a slot. Retain the legacy sample binding and automation for existing presets.
+The producer still owns one sample player outside the 24 oscillator/filter slots. Its raw signal feeds native sample FM/RM. Before expanding capacity, give each instance a stable identity, sample reference, playback state, controls, output and independent routing. Resolve sample FM/RM references explicitly. Do not reconnect to a different sample after reordering or reusing a slot. Retain the legacy sample binding and automation for existing presets.
 
 Verify two different samples playing through separate filters, save and reload, reorder, delete one during playback and remove both. Confirm the surviving instance retains its asset and cables. Document the voice and memory budget before setting a capacity.
 
