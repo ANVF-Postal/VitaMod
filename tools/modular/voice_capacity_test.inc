@@ -879,3 +879,45 @@
   std::cout<<"Return impulse, inactive lanes and nonfinite isolation "<<valid<<newLine;
   ok=ok&&valid;
 }
+// Change enablement during dispatch, including a newly enabled successor.
+// Exercise list edits and switches through shared processor state.
+{
+  struct Probe final : vital::Processor {
+    Probe():Processor(0,1) {}
+    Probe* clone() const override { return new Probe(*this); }
+    int calls=0;
+    Probe* wake=nullptr;
+    void process(int) override {
+      ++calls;
+      output()->buffer[0]=0.f;
+      if(wake) {
+        wake->enable(true);
+        enable(false);
+      }
+    }
+  };
+  vital::ProcessorRouter router(0,1);
+  auto* first=new Probe();
+  auto* second=new Probe();
+  router.addProcessor(first);
+  router.addProcessor(second);
+  second->enable(false);
+  router.prepareActiveOrder();
+  router.process(1);
+  first->wake=second;
+  router.process(1);
+  router.process(1);
+  bool valid=first->calls==2 && second->calls==2;
+  std::unique_ptr<Probe> copy(second->clone());
+  copy->enable(false);
+  router.process(1);
+  valid=valid && second->calls==2;
+  router.removeProcessor(second);
+  delete second;
+  auto* third=new Probe();
+  router.addProcessor(third);
+  router.process(1);
+  valid=valid && third->calls==1;
+  std::cout<<"Control cache wake, clone and removal "<<valid<<newLine;
+  ok=ok&&valid;
+}

@@ -63,6 +63,27 @@
 #endif
                    <<" rate="<<synth.getSampleRate()<<" os="<<engine->getOversamplingAmount()
                    <<" voices="<<voices<<" oscillators="<<count<<" us="<<times[4]<<" peak="<<peak<<newLine;
+#ifdef VITAMOD_COMPARE_PATCH
+          // Alternate order on the same voices so VM speed and oscillator
+          // cost are shared. Never make build success depend on timing.
+          double ratios[10]{};
+          for(int trial=0;trial<10;++trial) {
+            double ticks[2]{};
+            for(int turn=0;turn<2;++turn) {
+              int cached=turn^(trial&1);
+              engine->useControlCache(cached!=0);
+              for(int i=0;i<8;++i) engine->process(64);
+              auto begin=Time::getHighResolutionTicks();
+              for(int i=0;i<128;++i) engine->process(64);
+              ticks[cached]=double(Time::getHighResolutionTicks()-begin);
+            }
+            ratios[trial]=ticks[1]/ticks[0];
+          }
+          engine->useControlCache(true);
+          std::sort(ratios,ratios+10);
+          std::cout<<"Control cache voices="<<voices<<" osc="<<count
+                   <<" saved_pct="<<100.-50.*(ratios[4]+ratios[5])<<newLine;
+#endif
           engine->allSoundsOff();
         }
         if(valid) std::cout<<"Benchmark passed"<<newLine;
