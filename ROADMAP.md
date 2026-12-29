@@ -1,6 +1,6 @@
 # VitaMod development roadmap
 
-The baseline on `main` is v1.25.0. Phase 4 is in progress on `phase/4-feedback`. This plan puts engine work ahead of new modules. See [architecture and preset conversion](ARCHITECTURE.md) for the current constraints and [build notes](docs/Vital-fork-first-build.md) for the implementation history and manual checks.
+The baseline on `main` is v1.25.0. Phase 4 has reached release candidate v1.35.1 on `phase/4-feedback`. This plan puts engine work ahead of new modules. See [architecture and preset conversion](ARCHITECTURE.md) for the current constraints and [build notes](docs/Vital-fork-first-build.md) for the implementation history and manual checks.
 
 ## Branches and releases
 
@@ -91,11 +91,13 @@ A carrier can receive multiple parameter cables from one terminal filter. Indepe
 
 Windows CI checks preset recall, signed depth, bypass, unison, voice stealing, filter deletion, reconnection, 44.1/48/96 kHz and oversampling settings 0–2. The benchmark runs the pinned upstream engine and explicit patch mode on the same runner. It measures steady-state render cost without a DAW or editor. Reference builds are for timing only.
 
-### Feedback validation
+### Phase 4 release checks (v1.35.1)
 
-Test zero and signed depths, external modulation mixed with feedback, unison, oversampling, voice stealing, filter bypass, deletion and preset recall. Verify that removing the return restores the ordinary path and that no history leaks across notes.
+The control router caches enabled processors and falls back to the remaining original order if a processor changes enablement during a block. Paired timings compare both paths on the same voices. Continue profiling small patches during Phase 5.
 
-Define delayed edges, read/write order and reset behavior before exposing arbitrary loops. Verify one-sample latency with impulses across block boundaries. Reject instantaneous cycles and test nonfinite inputs, voice steals and graph changes.
+The mixed phase test compares an external oscillator alone with zero return depth and with a zero macro multiplier. It exercises positive and negative returns, then moves through zero during a held note with self feedback and external modulation active together. The impulse check covers block boundaries and inactive lanes.
+
+For the final listening check in standalone and VST3, route OSC 1 through FILTER 1 to OUT. Patch OSC 2 and FILTER 1 into OSC 1 PHASE. Assign Macro 1 to the filter cable depth. Hold a chord, sweep Macro 1 down to zero and compare with removing only the return. Save and reopen the patch, then retrigger the chord and verify that the return and automation still work.
 
 ### Sampler ownership before patch migration
 

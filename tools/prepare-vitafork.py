@@ -4761,7 +4761,7 @@ for p in ["standalone/JuceLibraryCode/JuceHeader.h", "plugin/JuceLibraryCode/Juc
           "plugin/builds/vs17/Vial_SharedCode.vcxproj", "plugin/builds/vs17/Vial_VST3.vcxproj"]:
     s = read(p)
     assert "1.0.6" in s, p
-    write(p, s.replace("1.0.6", "1.35.0").replace("0x10006", "0x12300").replace("1,0,6,0", "1,35,0,0"))
+    write(p, s.replace("1.0.6", "1.35.1").replace("0x10006", "0x12301").replace("1,0,6,0", "1,35,1,0"))
 # The source distribution does not need these unused proprietary or
 # service-related SDK trees, other generated project targets, or original logos.
 for directory in ["third_party/firebase_cpp_sdk","third_party/VST_SDK","headless","tests","debian"]:

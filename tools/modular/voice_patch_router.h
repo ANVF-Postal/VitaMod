@@ -130,13 +130,18 @@ class VoicePatchRouter : public SynthModule {
       bool control_rate[R::kModInputs]{};
       const poly_float* scales[R::kModInputs]{};
       bool held[R::kModInputs]{};
-      bool dynamic=false;
+      bool dynamic=false,feedback=false;
       int count=0;
       for(int i=0;i<R::kModInputs;++i) {
         int source_id=R::modSource(bank,dest,i);
         // The oscillator self source is delayed history within the oscillator,
         // never the current/previous block buffer managed by this router.
-        if(oscillator_bank && (source_id==dest || source_id==delayed)) continue;
+        if(oscillator_bank && (source_id==dest || source_id==delayed)) {
+          // Match connect() below. A macro at zero must preserve the ordinary
+          // external cable path, including oscillator band selection.
+          if(source_id>=0 && depthAt(bank,dest,i)!=0.f) feedback=true;
+          continue;
+        }
         const Output* control=source_id>=R::kSources?input(source_id-R::kSources)->source:nullptr;
         const poly_float* source=control?control->buffer:signal(source_id);
         float depth=depthAt(bank,dest,i);
@@ -154,8 +159,6 @@ class VoicePatchRouter : public SynthModule {
         }
       }
       if(!count) return {nullptr,0.f};
-      const bool feedback=oscillator_bank && (selfDepth(bank,dest)!=0.f ||
-          (delayed>=0 && (R::modDependencies(bank,dest)&(1ull<<delayed))));
       if(dynamic) {
         // Keep stereo and voice lanes independent. Read held controls only at zero.
         auto* result=scratch_[scratch]->buffer;

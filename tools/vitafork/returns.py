@@ -191,6 +191,54 @@ def apply(replace):
             std::cout<<"Filter bypass vs self phase "<<bypass<<", "<<own<<", "<<same<<newLine;
             controls["filter_1_on"]->set(1.f);
             valid=valid && same && synth.setModularAudioGraph(loop.state());
+            {
+              PatchGraph mixed;
+              bool pass=mixed.load(loop.state());
+              auto ext=mixed.add(audioModule(Kind::Oscillator,1));
+              controls["osc_2_rack_present"]->set(1.f);
+              controls["osc_2_on"]->set(1.f);
+              controls["osc_2_level"]->set(.5f);
+              controls["osc_2_transpose"]->set(7.f);
+              controls["osc_2_random_phase"]->set(0.f);
+              controls["osc_2_unison_voices"]->set(1.f);
+              Cable external{{ext,"out"},{a,"phase"},.18f};
+              pass=pass && mixed.disconnect(ret) && mixed.connect(external) &&
+                   synth.setModularAudioGraph(mixed.state());
+              double externalOnly=motion();
+              Cable scaled=ret;
+              scaled.depth_source=1;
+              controls["macro_control_1"]->set(0.f);
+              pass=pass && mixed.connect(scaled) && synth.setModularAudioGraph(mixed.state());
+              double muted=motion();
+              controls["macro_control_1"]->set(1.f);
+              double positive=motion();
+              pass=pass && mixed.setDepth(ret.from,ret.to,-.35f) &&
+                   synth.setModularAudioGraph(mixed.state());
+              double negative=motion();
+              pass=pass && mixed.setDepth(ret.from,ret.to,0.f) &&
+                   synth.setModularAudioGraph(mixed.state());
+              double zero=motion();
+              Cable self{{a,"out"},{a,"phase"},.08f};
+              pass=pass && mixed.connect(self) && synth.setModularAudioGraph(mixed.state());
+              engine->noteOn(64,.6f,0,0);
+              for(float amount:{.2f,0.f,-.2f,0.f,.2f}) {
+                bool edited=mixed.setDepth(ret.from,ret.to,amount) &&
+                            synth.setModularAudioGraph(mixed.state());
+                float peak=livePeak();
+                pass=pass && edited && peak>.00001f;
+              }
+              engine->allSoundsOff();
+              pass=pass && externalOnly>0 && positive>0 && negative>0 &&
+                   std::abs(muted-externalOnly)<externalOnly*.015 &&
+                   std::abs(zero-externalOnly)<externalOnly*.015 &&
+                   std::abs(positive-negative)>externalOnly*.001;
+              std::cout<<"Mixed phase return external/muted/positive/negative/zero "
+                       <<externalOnly<<" "<<muted<<" "<<positive<<" "<<negative<<" "<<zero<<" "<<pass<<newLine;
+              controls["macro_control_1"]->set(0.f);
+              controls["osc_2_on"]->set(0.f);
+              controls["osc_2_rack_present"]->set(0.f);
+              valid=pass && synth.loadFromJson(saved) && valid;
+            }
             controls["oversampling"]->set(1.f);
             synth.checkOversampling();
             bool models=true;
