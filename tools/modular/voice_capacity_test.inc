@@ -652,7 +652,9 @@
 // Report render time only. Runner speed varies, so correctness never depends on timing.
 {
   using namespace vita_mod;
-  for(int voices:{1,8}) for(int scenario:{0,1,8,-8}) {
+  for(int pass:{0,1}) for(int voices:{1,8}) for(int scenario:{0,1,8,-8}) {
+    // Preserve the original render sequence before exercising live rewiring.
+    if((scenario<0)!=(pass==1)) continue;
     const bool disconnected=scenario<0;
     const int count=std::abs(scenario);
     synth.loadInitPreset();
