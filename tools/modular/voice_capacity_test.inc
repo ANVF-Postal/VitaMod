@@ -488,3 +488,61 @@
   ok=ok && paired && recall && survived && one>.001f && two>.001f && together>.001f && alone>.001f;
   synth.loadInitPreset();
 }
+{
+  using namespace vita_mod;
+  using Osc=vital::SynthOscillator;
+  synth.loadInitPreset();
+  PatchGraph rack;
+  auto a=rack.add(audioModule(Kind::Sampler));
+  auto b=rack.add(audioModule(Kind::Sampler,1));
+  auto osc=rack.add(audioModule(Kind::Oscillator));
+  auto other=rack.add(audioModule(Kind::Oscillator,1));
+  auto master=rack.add(audioModule(Kind::Master));
+  bool valid=audioConnect(rack,osc,master);
+  std::vector<float> tone(4096);
+  for(int i=0;i<4096;++i) tone[i]=.65f*std::sin(.015f*i);
+  synth.getSample()->loadSample(tone.data(),4096,44100);
+  for(int i=0;i<4096;++i) tone[i]=.65f*std::sin(.48f*i);
+  synth.getSecondSample()->loadSample(tone.data(),4096,44100);
+  controls.at("sample_on")->set(1.f);
+  controls.at("smp2_on")->set(1.f);
+  controls.at("osc_1_random_phase")->set(0.f);
+  controls.at("osc_1_distortion_amount")->set(.8f);
+  controls.at("osc_2_distortion_type")->set(float(Osc::kRmSample));
+  auto select=[&](ModuleId id) {
+    auto next=rack.state();
+    for(auto& m:next.modules) {
+      if(m.id==osc) m.sample_source=id;
+      if(m.id==other) m.sample_source=a;
+    }
+    return rack.load(next) && synth.setModularAudioGraph(next);
+  };
+  for(auto mode:{Osc::kFmSample,Osc::kRmSample}) {
+    controls.at("osc_1_distortion_type")->set(float(mode));
+    valid=select(a)&&valid;
+    double first=motion();
+    valid=select(b)&&valid;
+    double second=motion();
+    std::cout<<"Sampler warp motion "<<int(mode)<<" "<<first<<" "<<second<<newLine;
+    valid=valid && first>0 && second>0 && std::abs(first-second)>.01*first;
+  }
+  auto saved=synth.saveToJson();
+  synth.loadInitPreset();
+  GraphState loaded;
+  AudioPlan plan;
+  bool recall=synth.loadFromJson(saved) && synth.getModularAudioGraph(loaded) &&
+      rack.load(loaded) && rack.reorder(b,0,ReorderPolicy::PreserveWiring)==EditResult::Changed &&
+      compileAudioPlan(rack.state(),plan) && plan.second_sampler_mask==1;
+  auto bad=rack.state();
+  for(auto& m:bad.modules) if(m.id==osc) m.sample_source=master;
+  AudioPlan rejected;
+  bool erased=!compileAudioPlan(bad,rejected) && rack.erase(b)==EditResult::Changed && synth.setModularAudioGraph(rack.state());
+  synth.resetRemovedSampler(true,plan.second_sampler_mask);
+  auto replacement=rack.add(audioModule(Kind::Sampler,1));
+  erased=erased && replacement && replacement!=b && compileAudioPlan(rack.state(),plan) &&
+      !plan.second_sampler_mask && controls.at("osc_1_distortion_type")->value()==0.f &&
+      controls.at("osc_2_distortion_type")->value()==float(Osc::kRmSample);
+  std::cout<<"Sampler warp audio, recall and selective deletion "<<valid<<" "<<recall<<" "<<erased<<newLine;
+  ok=ok&&valid&&recall&&erased;
+  synth.loadInitPreset();
+}

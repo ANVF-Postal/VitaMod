@@ -33,6 +33,7 @@ struct Module {
   std::string rack; // visual rack or effect-lane identity, never an array index
   std::string host_binding; // optional immutable legacy parameter group, e.g. osc_1
   std::vector<Port> ports;
+  ModuleId sample_source=0; // Explicit FM/RM player. Zero retains the legacy input.
 };
 struct Endpoint {
   ModuleId module = 0;
@@ -147,6 +148,10 @@ class PatchGraph {
       if (!validModule(m) || m.id >= s.next_id || !ids.insert(m.id).second ||
           (!m.host_binding.empty() && !bindings.insert(m.host_binding).second)) return false;
       scratch.modules.push_back(m);
+    }
+    for(const auto& m:s.modules) if(m.sample_source) {
+      auto* source=find(s,m.sample_source);
+      if(m.kind!=Kind::Oscillator || !source || source->kind!=Kind::Sampler) return false;
     }
     if (!s.next_id) return false;
     for (const auto& c : s.cables) if (!append(scratch, c)) return false;
@@ -278,6 +283,7 @@ class PatchGraph {
       [id](const Cable& c){ return c.from.module == id || c.to.module == id; }),next.cables.end());
     next.modules.erase(std::remove_if(next.modules.begin(),next.modules.end(),
       [id](const Module& candidate){return candidate.id == id;}),next.modules.end());
+    for(auto& node:next.modules) if(node.sample_source==id) node.sample_source=0;
     bool rerouted = false;
     if (policy == DeletePolicy::Reroute && !incoming.empty() && !outgoing.empty()) {
       GraphState trial = next;

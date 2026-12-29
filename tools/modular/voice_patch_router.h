@@ -248,6 +248,7 @@ class VoicePatchRouter : public SynthModule {
         auto* dsp=core(slot);
         const bool scaled=feedback.tick || feedback.phase.buffer || feedback.pitch.buffer || feedback.level.buffer || feedback.wave.buffer || feedback.spectral.buffer;
         if(scaled) dsp->setFeedbackGains(feedback);
+        dsp->setSampleOutput(p->sampleModulationOutput((plan.second_sampler_mask&(1ull<<slot))!=0));
         p->processPatchOscillator(dsp,slot,num_samples,pitch.buffer,pitch.depth*R::kPitchDepthSemitones,
           phase.buffer,phase.depth*R::kPhaseDepthCycles,level.buffer,level.depth,phaseSelf,
           pitchSelf,levelSelf,wave.buffer,wave.depth,spectral.buffer,spectral.depth,waveSelf,spectralSelf);

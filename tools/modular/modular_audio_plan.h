@@ -39,6 +39,7 @@ struct AudioPlan {
   using ModBank=std::array<std::array<Input,kModInputs>,(kOscillators>kFilters?kOscillators:kFilters)>;
   // One-based direct return pairing, independent of authoring order.
   std::array<uint8_t,kOscillators> return_filter{};
+  uint64_t second_sampler_mask=0;
   bool explicit_graph=false;
   std::array<uint32_t,kSources> routes{};
   std::array<uint8_t,kFilters> filter_order{};
@@ -84,7 +85,7 @@ struct AudioPlan {
   uint32_t destinations(int slot) const { return routes[slot]; }
   int order(int step) const { return filter_order[step]; }
   bool operator==(const AudioPlan& b) const {
-    return return_filter==b.return_filter && explicit_graph==b.explicit_graph && routes==b.routes && instances==b.instances &&
+    return second_sampler_mask==b.second_sampler_mask && return_filter==b.return_filter && explicit_graph==b.explicit_graph && routes==b.routes && instances==b.instances &&
       filter_order==b.filter_order && control_mask==b.control_mask &&
     amplitude==b.amplitude && pitch==b.pitch && phase==b.phase && cutoff==b.cutoff && wave_warp==b.wave_warp && spectral_warp==b.spectral_warp && filter_params==b.filter_params; }
 
@@ -251,6 +252,9 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
   AudioPlan next; next.explicit_graph=true;
   for(const auto& binding:bindings)
     if(binding.second.source>=0) next.instances[binding.second.source]=binding.first;
+  for(const auto& m:state.modules) if(m.sample_source &&
+      m.sample_source==next.instances[AudioPlan::kOscillators+1])
+    next.second_sampler_mask|=1ull<<bindings.at(m.id).source;
   bool fx_to_master=false;
   for(const auto& cable:state.cables) {
     if(cable.depth_source<0 || cable.depth_source>kControlSources) return false;

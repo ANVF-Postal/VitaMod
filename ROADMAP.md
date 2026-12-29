@@ -95,13 +95,19 @@ In v1.29.0, enable Patch mode and right-click the sampler grip to remove the pla
 
 ### Independent players (v1.30.0)
 
-In Patch mode, use Add Module → Sampler again to create SMP 2. Each player has its own embedded sample, note playback, waveform, pitch, loop, pan, level and cable output. Place the cards in either order. SMP 1 keeps the original automation IDs and native sample FM/RM input. SMP 2 controls are private preset data. Removing SMP 1 clears the sample FM/RM selections. Removing SMP 2 leaves them alone. Save copies before loading patches in older builds.
+In Patch mode, use Add Module → Sampler again to create SMP 2. Each player has its own embedded sample, note playback, waveform, pitch, loop, pan, level and cable output. Place the cards in either order. SMP 1 keeps the original automation IDs and native sample FM/RM input. SMP 2 controls are private preset data. In v1.30.x, removing SMP 1 clears the sample FM/RM selections. Save copies before loading patches in older builds.
 
 The initial limit is two players alongside the 24 oscillator/filter slots. Each player shares its asset across voices and uses a separate playback processor per voice batch. The same 33-voice engine limit applies. No player runs in Patch mode unless the graph contains it. The routing plan measures 7,880 bytes in the Linux test build against an 8,192-byte limit.
 
 Budget approximately 32 bytes per frame per channel for playback and loop buffers including the 2× and downsampled levels. Two 10-second stereo clips at 48 kHz use about 59 MiB in these buffers alone. Decoding, editor buffers, preset encoding and replacement can increase peak usage. Measure long stereo assets and high-polyphony CPU before expanding this pool.
 
-Remaining work includes explicit selection of a sampler by ID for native FM/RM and listening tests during voice stealing and live asset changes.
+### Sampler FM/RM (v1.31.0)
+
+Open the oscillator waveform warp menu in Patch mode and choose FM or RM from SMP 1 or SMP 2. The list follows rack presence, including powered-off players. The oscillator reads the selected raw sample signal before the player's level control. No output cable is needed. Existing presets keep SMP 1 as their default source.
+
+Explicit selections use graph schema 4 and persist the player ID across reordering. Removing a player switches affected sample warps to None. Replacing that player leaves them off. Older builds cannot read schema 4. Test voice stealing and live asset changes by ear.
+
+Both oscillator warp names now clip to the rack viewport. Scroll the labels behind the output shelf at different zoom levels and check that the visible portion remains legible.
 
 ### Expandable modulation sources
 

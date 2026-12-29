@@ -8,12 +8,17 @@ namespace vita_mod {
 template<class Json>
 Json encodePatchGraph(const GraphState& graph) {
   Json modules=Json::array(), cables=Json::array();
+  bool explicit_sampler=false;
   for (const auto& m : graph.modules) {
     Json ports=Json::array();
     for (const auto& p : m.ports)
       ports.push_back({{"key",p.key},{"kind",static_cast<int>(p.kind)},{"audio_rate",p.audio_rate}});
     modules.push_back({{"id",m.id},{"kind",static_cast<int>(m.kind)},{"scope",static_cast<int>(m.scope)},
         {"name",m.name},{"rack",m.rack},{"host_binding",m.host_binding},{"ports",ports}});
+    if(m.sample_source) {
+      modules.back()["sample_source"]=m.sample_source;
+      explicit_sampler=true;
+    }
   }
   int schema=1;
   for (const auto& c : graph.cables) {
@@ -27,12 +32,13 @@ Json encodePatchGraph(const GraphState& graph) {
       cables.back()["depth_macro"]=c.depth_source;
     }
   }
+  if(explicit_sampler) schema=4;
   return Json{{"schema",schema},{"next_id",graph.next_id},{"modules",modules},{"cables",cables}};
 }
 template<class Json>
 bool decodePatchGraph(const Json& j, PatchGraph& target) {
   try {
-    if (!j.is_object() || (j.at("schema") != 1 && j.at("schema") != 2 && j.at("schema") != 3) || !j.at("next_id").is_number_unsigned()) return false;
+    if (!j.is_object() || (j.at("schema") != 1 && j.at("schema") != 2 && j.at("schema") != 3 && j.at("schema") != 4) || !j.at("next_id").is_number_unsigned()) return false;
     const auto& modules=j.at("modules"); const auto& cables=j.at("cables");
     if (!modules.is_array() || !cables.is_array() || modules.size()>4096 || cables.size()>32768) return false;
     GraphState s;
@@ -49,6 +55,11 @@ bool decodePatchGraph(const Json& j, PatchGraph& target) {
       m.name=item.at("name").template get<std::string>();
       m.rack=item.at("rack").template get<std::string>();
       m.host_binding=item.at("host_binding").template get<std::string>();
+      if(item.count("sample_source")) {
+        if(j.at("schema")!=4 || !item.at("sample_source").is_number_unsigned()) return false;
+        m.sample_source=item.at("sample_source").template get<ModuleId>();
+        if(!m.sample_source) return false;
+      }
       const auto& ports=item.at("ports");
       if (!ports.is_array() || ports.size()>1024) return false;
       for (const auto& p : ports) {
@@ -67,7 +78,7 @@ bool decodePatchGraph(const Json& j, PatchGraph& target) {
         {item.at("destination").template get<ModuleId>(),item.at("destination_port").template get<std::string>()},
         item.at("amount").template get<float>()});
       if(item.find("depth_source")!=item.end()) {
-        if(j.at("schema")!=3 || item.find("depth_macro")!=item.end()) return false;
+        if((j.at("schema")!=3 && j.at("schema")!=4) || item.find("depth_macro")!=item.end()) return false;
         int slot=controlSourceIndex(item.at("depth_source").template get<std::string>());
         if(slot<8) return false;
         s.cables.back().depth_source=slot+1;
