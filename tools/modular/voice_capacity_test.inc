@@ -12,6 +12,7 @@
   bool appended=false,stable=true;
   for(int i=0;i<vital::Parameters::getNumParameters();++i) {
     const auto& detail=*vital::Parameters::getDetails(i);
+    if(detail.name=="smp1_present") { stable=stable && patchOnlyParameter(detail.name); values.erase(detail.name); continue; }
     if(detail.name.compare(0,5,"smp2_")==0) {
       ++private_players;
       stable=stable && patchOnlyParameter(detail.name) && detail.version_added==0x011e00;
@@ -251,6 +252,27 @@
   bool lazy=initial.count("sample_level") && initial.count("smp2_level") &&
             initial.at("sample_level")!=initial.at("smp2_level") && initial.count("osc_1_level") && !initial.count("osc_24_level") &&
             !initial.count("filter_24_cutoff");
+  auto* sampleCard=initial.at("sample_level")->findParentComponentOfClass<SampleSection>();
+  RackGrabHandle* title=nullptr;
+  if(sampleCard) for(int i=0;i<sampleCard->getNumChildComponents();++i) {
+    auto* handle=dynamic_cast<RackGrabHandle*>(sampleCard->getChildComponent(i));
+    if(handle && handle!=sampleCard->grabHandle()) title=handle;
+  }
+  bool quick=title && title->onContext && title->onMiddle && sampleCard->grabHandle()->onMiddle;
+  if(quick) {
+    auto time=Time::getCurrentTime();
+    MouseEvent click(Desktop::getInstance().getMainMouseSource(),Point<float>(1,1),
+        ModifierKeys(ModifierKeys::middleButtonModifier),0,0,0,0,0,title,title,time,Point<float>(1,1),time,1,false);
+    title->mouseDown(click);
+    title->mouseUp(click);
+    auto removed=synth.saveToJson();
+    quick=!removed.count("vitamod_audio_graph") && controls.at("smp1_present")->value()==0.f;
+    synth.loadInitPreset();
+    quick=quick && controls.at("smp1_present")->value()==1.f && synth.loadFromJson(removed) &&
+        controls.at("smp1_present")->value()==0.f;
+  }
+  std::cout<<"Sampler title middle click and native recall "<<quick<<newLine;
+  ok=ok&&quick;
   bool loaded=synth.loadFromJson(high_patch);
   component->updateFullGui();
   auto expanded=ui->getAllSliders();
@@ -355,7 +377,11 @@
   for(int y=0;y<240 && !found;++y) found=overlay.nearestCable({110,float(y)},hit);
   bool picked=found && hit==state.cables.back() && !overlay.nearestCable(a.position,hit) &&
       !overlay.nearestCable({230,230},hit);
-  std::cout<<"Cable hit "<<picked<<newLine;
+  int disconnected=0;
+  overlay.onDisconnect=[&](vita_mod::Cable cable){ if(cable==state.cables.back()) ++disconnected; };
+  picked=picked && overlay.consumeCableClick(a.position) && disconnected==1 &&
+      !overlay.consumeCableClick({230,230}) && disconnected==1;
+  std::cout<<"Cable hit and removal priority "<<picked<<newLine;
   ok=ok&&picked;
 }
 {

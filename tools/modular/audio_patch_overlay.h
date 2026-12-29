@@ -124,6 +124,15 @@ class AudioPatchOverlay : public OpenGlImageComponent {
     cable=matches.front();
     return true;
   }
+  // A rack handle may receive the event ahead of the overlay. Never fall
+  // through to module deletion if a cable was hit, even on a stale edit.
+  bool consumeCableClick(Point<float> point) {
+    if(dragging_) return true;
+    auto matches=cablesAt(point,true);
+    if(matches.empty()) return false;
+    if(onDisconnect) onDisconnect(matches.front());
+    return true;
+  }
   bool hitTest(int x,int y) override {
     if(ModifierKeys::getCurrentModifiersRealtime().isMiddleButtonDown()) {
       vita_mod::Cable cable;

@@ -12,6 +12,7 @@ constexpr int kFilterCapacity=kVoiceBudget;
 static_assert(kVoiceBudget>=kHostOscillators+kHostFilters,"Legacy rack must fit");
 static_assert(kOscillatorCapacity>=kHostOscillators && kFilterCapacity>=kHostFilters,"Cannot drop host bindings");
 inline bool patchOnlyParameter(const std::string& name) {
+  if(name=="smp1_present") return true;
   if(name.compare(0,5,"smp2_")==0) return true;
   bool osc=name.compare(0,4,"osc_")==0;
   if(!osc && name.compare(0,7,"filter_")!=0) return false;
