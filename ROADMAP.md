@@ -71,7 +71,7 @@ Native rows still use Vital's editor. The Windows rack test opens a mixed preset
 
 In Patch mode, connect OSC 1 OUT to FILTER 1 IN and FILTER 1 OUT to the output shelf. Connect FILTER 1 OUT back to OSC 1 PHASE. Start at zero depth and increase slowly. The same direct pair supports pitch, level and both warp amounts. The matrix marks the delayed routes. Bypassing the filter returns the dry input. Removing the return restores normal block processing.
 
-One oscillator can pair with one filter and vice versa. Additional sources can feed the filter. A paired oscillator cannot simultaneously drive a parameter on that same filter. A second feedback pair sharing either endpoint, an indirect return through another filter and arbitrary cycles remain unsupported. Test new patches in v1.26.0 or later. Keep copies for older versions.
+In v1.26.0 one oscillator could pair with one filter and vice versa. Additional sources can feed the filter. A paired oscillator cannot simultaneously drive a parameter on that same filter. A second feedback pair sharing either endpoint, an indirect return through another filter and arbitrary cycles remain unsupported. Test new patches in v1.26.0 or later. Keep copies for older versions.
 
 ### Modulation editing (v1.27.0)
 
@@ -82,6 +82,14 @@ The matrix and patch menus now use the rack's current envelopes, LFOs, random ge
 ### Rack editing (v1.28.0)
 
 Left-click a module choice to follow the added card or right-click to keep the picker in place. Middle-click a cable to disconnect it. Right-click a modulation dial for Disconnect and depth options.
+
+### Branched returns (v1.35.0)
+
+Connect OSC 1 to FILTER 1, FILTER 1 to FILTER 2, and FILTER 2 to OUT. Patch FILTER 2 OUT to OSC 1 PHASE and raise the depth slowly. For parallel feedback, add a second path from OSC 1 through FILTER 3 into FILTER 2. Intermediate filter outputs can still feed the shelf. Disconnecting the return restores normal processing. Keep a copy of the preset for older builds, which cannot schedule these paths.
+
+A carrier can receive multiple parameter cables from one terminal filter. Independent loops can coexist. Each feedback filter belongs to one loop. Instantaneous cycles, internal parameter dependencies, shared feedback stages and multiple return endpoints on one carrier are rejected. Arbitrary oscillator loops still need an explicit delay module. Spectral updates retain their existing block timing.
+
+Windows CI checks preset recall, signed depth, bypass, unison, voice stealing, filter deletion, reconnection, 44.1/48/96 kHz and oversampling settings 0–2. The benchmark runs the pinned upstream engine and explicit patch mode on the same runner. It measures steady-state render cost without a DAW or editor. Reference builds are for timing only.
 
 ### Feedback validation
 
@@ -127,6 +135,14 @@ Direct generator patches bypass dependency scheduling when no parameter cables, 
 
 ENV 1–6 keep tracking held notes for host automation. ENV 7–12 run when present, selected for OUT or FX, or used by native or graph modulation. Check switching OUT and FX during held notes. The standalone self-test logs median render time for 64-sample blocks with one and eight held notes and 0, 1 and 8 oscillators through FX. Each run alternates the normal path with a reference that forces general scheduling and all 12 envelopes. It reports the median of 10 paired timing ratios. This isolates the two changes on one machine. It is not a comparison with stock Vital or a DAW CPU meter.
 
+### Disconnected oscillator paths
+
+Skip oscillator DSP outside the active paths to FX and OUT. Follow filter inputs, modulation, native FM/RM and paired returns. Sleeping oscillators stop advancing phase and clear feedback. Voice tracking, envelopes, sampler preparation and effects still have a cost. Benchmark eight enabled oscillators connected and unplugged with held notes.
+
+### Flat envelope sections
+
+Keep the six host envelopes available during held notes. Reuse a single curve value across a section only when every SIMD lane stays constant. Advance position normally and check sustain automation down to silence and back on the same note. This optimization also applies to native presets.
+
 ## 5. Complete patch management
 
 Finish preset migration, conversion reporting, empty and basic Init states, stable automation, transactional undo/redo, duplication, renaming and intelligent deletion. Preserve unused modules and their settings. Compatibility work starts at the baseline and continues through this phase.
@@ -151,11 +167,3 @@ Add a voice-local module with two audio inputs, A (carrier) and B (modulator), a
 ## Release checks
 
 Exercise multiple sample rates, host buffer sizes, voice counts, long editing sessions and user assets. Check standalone and plugin behavior, automation recall, accessibility and packaging. Document any intentional sound differences. Phase numbers describe sequencing, not promised release versions.
-
-### Disconnected oscillator paths
-
-Skip oscillator DSP outside the active paths to FX and OUT. Follow filter inputs, modulation, native FM/RM and paired returns. Sleeping oscillators stop advancing phase and clear feedback. Voice tracking, envelopes, sampler preparation and effects still have a cost. Benchmark eight enabled oscillators connected and unplugged with held notes.
-
-### Flat envelope sections
-
-Keep the six host envelopes available during held notes. Reuse a single curve value across a section only when every SIMD lane stays constant. Advance position normally and check sustain automation down to silence and back on the same note. This optimization also applies to native presets.

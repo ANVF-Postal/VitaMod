@@ -113,9 +113,21 @@ def apply(replace):
         void* context=nullptr;
         poly_float (*tick)(void*,int,poly_float)=nullptr;
         poly_float* history=nullptr;
+        void commit(int sample,poly_float audio,poly_mask active) const;
       };''')
     replace(p,'return self_wave_depth_!=0.f ||','return feedback_gains_.tick || self_wave_depth_!=0.f ||')
     p='src/synthesis/producers/synth_oscillator.cpp'
+    anchor='  poly_float SynthOscillator::FeedbackGain::apply(poly_float value,int sample) const {'
+    replace(p,anchor,'''  // All modulation reads happen before this sample is committed.
+  void SynthOscillator::FeedbackGains::commit(int sample,poly_float audio,poly_mask active) const {
+    auto value=tick(context,sample,audio);
+    if(!utils::isFinite(value))
+      for(int lane=0;lane<poly_float::kSize;++lane)
+        if(!std::isfinite(value[lane])) value.set(lane,0.f);
+    *history=utils::clamp(value,-1.f,1.f)&active;
+  }
+
+'''+anchor)
     replace(p,'''    if(!buffer) return value;
     return value*utils::clamp(buffer[held?0:sample],-1.f,1.f);''','''    if(buffer) value=value*utils::clamp(buffer[held?0:sample],-1.f,1.f);
     if(delayed) {
@@ -132,10 +144,8 @@ def apply(replace):
     replace(p,'self_pitch_semitones_!=0.f)', 'self_pitch_semitones_!=0.f || feedback_gains_.pitch.delayed)',3)
     replace(p,'if(self_level_depth_!=0.f) {','if(self_level_depth_!=0.f || feedback_gains_.level.delayed) {')
     replace(p,'        self_phase_history_=utils::clamp(levelled,-1.f,1.f)&active_voice_mask&~before_trigger;', '''        self_phase_history_=utils::clamp(levelled,-1.f,1.f)&active_voice_mask&~before_trigger;
-        if(feedback_gains_.tick) {
-          auto returned=feedback_gains_.tick(feedback_gains_.context,n,levelled);
-          *feedback_gains_.history=utils::clamp(returned,-1.f,1.f)&active_voice_mask&~before_trigger;
-        }''')
+        if(feedback_gains_.tick)
+          feedback_gains_.commit(n,levelled,active_voice_mask&~before_trigger);''')
     replace(p,'patch_phase_?(self_phase_cycles_!=0.f?', 'patch_phase_?((self_phase_cycles_!=0.f || feedback_gains_.phase.delayed)?')
     p='src/synthesis/producers/synth_oscillator.h'
     replace(p,'      void setFeedbackGains(', '      bool ownsReturnLevel() const { return feedback_gains_.level.delayed!=nullptr; }\n      void setFeedbackGains(')

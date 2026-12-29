@@ -80,6 +80,12 @@ A direct audio feed and a modulation cable back to its source identify the pair.
 
 The filter prepares controls once. Inside the oscillator's existing feedback loop the oscillator reads bounded, per-voice filter history before rendering. The paired model advances once on the current post-level signal plus other inputs. The filter output supplies the next sample's history. Spectral warp reads history at its existing block boundary. These ticks use the internal sample rate, so oversampling changes the delay in seconds. A zero base depth or dormant warp can skip the paired render. This first implementation prioritizes timing over CPU cost. Profile complex models and high voice counts before increasing scope.
 
+## Phase 4 branched returns (1.35.0)
+
+The compiler intersects the filters downstream of a carrier with the ancestors of its return endpoint. It stores a 32-bit mask per oscillator in the 8,152-byte plan. A filter may belong to one feedback path. The carrier waits for all external inputs to its stages. The scheduler rejects unresolved cycles and same-path parameter feeds.
+
+Each voice batch prepares separate modulation buffers for the filters in topological order. Each internal sample reads previous history, renders the carrier, adds its signal to the selected stages and sums parallel branches before committing the terminal output. Filter outputs remain available for other routes. The block router skips edges consumed inside the sample loop. History is local to the voice batch. Ownership, model, bypass and internal routing changes invalidate it. Retriggers clear the affected lanes. The renderer suppresses nonfinite samples before committing and clamps feedback to the signed unit range.
+
 ## Remaining migration work
 
 Consider assignable host parameters for internal controls, reducing duplicate legacy storage, and moving expensive UI preparation to a dedicated worker. The current engine still uses bounded control and routing arrays. Host state restore follows the original suspend-and-load path.

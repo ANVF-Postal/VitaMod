@@ -815,8 +815,10 @@
   GraphState recalled;
   valid=valid && synth.loadFromJson(saved) && synth.getModularAudioGraph(recalled) &&
         recalled.cables==graph.state().cables;
-  for(int os:{0,1,2}) {
+  const int initialRate=engine->getSampleRate();
+  for(int rate:{44100,48000,96000}) for(int os:{0,1,2}) {
     engine->allSoundsOff();
+    engine->setSampleRate(rate);
     controls.at("oversampling")->set(float(os));
     engine->checkOversampling();
     for(int note=0;note<40;++note) {
@@ -836,8 +838,44 @@
     ret.amount=-ret.amount;
     valid=valid && graph.connect(ret) && synth.setModularAudioGraph(graph.state()) && livePeak()>.00001f;
   }
+  valid=valid && graph.erase(b)==EditResult::Changed &&
+        synth.setModularAudioGraph(graph.state()) && livePeak()>.00001f;
+  engine->allSoundsOff();
+  engine->setSampleRate(initialRate);
+  engine->checkOversampling();
   std::cout<<"Branched filter return recall, unison, oversampling and steals "<<valid<<newLine;
   ok=ok&&valid;
   engine->allSoundsOff();
   synth.loadInitPreset();
+}
+
+// Exercise the oscillator's actual feedback read and commit at block edges.
+{
+  using namespace vital;
+  SynthOscillator::FeedbackGains gains{};
+  poly_float history=0.f;
+  gains.phase.delayed=gains.history=&history;
+  gains.phase.depth=-.5f;
+  gains.tick=[](void*,int,poly_float sample)->poly_float { return sample; };
+  auto active=poly_float::equal(history,0.f);
+  bool valid=true;
+  for(int length:{1,3,16,63,128}) {
+    history=0.f;
+    for(int i=0;i<length;++i) {
+      valid=valid && gains.phase.apply(0.f,i)[0]==0.f;
+      gains.commit(i,i+1==length?1.f:0.f,active);
+    }
+    auto first=gains.phase.apply(0.f,0);
+    valid=valid && first[0]==-.5f;
+    gains.commit(0,first,active);
+    valid=valid && gains.phase.apply(0.f,1)[0]==.25f;
+    poly_float lanes=1.f;
+    lanes.set(0,std::numeric_limits<float>::infinity());
+    gains.commit(1,lanes,active);
+    valid=valid && history[0]==0.f && history[1]==1.f;
+    gains.commit(2,1.f,~active);
+    valid=valid && history[0]==0.f && history[1]==0.f;
+  }
+  std::cout<<"Return impulse, inactive lanes and nonfinite isolation "<<valid<<newLine;
+  ok=ok&&valid;
 }
