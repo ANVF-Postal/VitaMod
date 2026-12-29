@@ -649,3 +649,56 @@
   ok=ok&&boundary&&copied&&menus&&routed&&recall&&clean&&peak>.001f;
   synth.loadInitPreset();
 }
+// Report render time only. Runner speed varies, so correctness never depends on timing.
+{
+  using namespace vita_mod;
+  for(int voices:{1,8}) for(int count:{0,1,8}) {
+    synth.loadInitPreset();
+    controls.at("oversampling")->set(1.f);
+    engine->checkOversampling();
+    PatchGraph graph;
+    auto fx=graph.add(audioModule(Kind::FxLane));
+    auto master=graph.add(audioModule(Kind::Master));
+    bool valid=audioConnect(graph,fx,master);
+    for(int i=0;i<AudioPlan::kOscillators;++i) {
+      auto prefix="osc_"+std::to_string(i+1)+"_";
+      controls.at(prefix+"rack_present")->set(i<count?1.f:0.f);
+      controls.at(prefix+"on")->set(i<count?1.f:0.f);
+      if(i>=count) continue;
+      controls.at(prefix+"random_phase")->set(0.f);
+      controls.at(prefix+"level")->set(.25f);
+      controls.at(prefix+"transpose")->set(float(i));
+      auto id=graph.add(audioModule(Kind::Oscillator,i));
+      valid=audioConnect(graph,id,fx)&&valid;
+    }
+    valid=valid && synth.setModularAudioGraph(graph.state());
+    engine->allSoundsOff();
+    for(int n=0;n<voices;++n) engine->noteOn(48+n,.6f,0,0);
+    for(int i=0;i<96;++i) engine->process(64);
+    uint64_t digest=1469598103934665603ull;
+    float peak=0.f;
+    for(int block=0;block<32;++block) {
+      engine->process(64);
+      for(int i=0;i<64;++i) for(int ch=0;ch<2;++ch) {
+        float v=engine->output(0)->buffer[i][ch];
+        valid=valid && std::isfinite(v);
+        peak=std::max(peak,std::abs(v));
+        uint32_t bits=0;
+        std::memcpy(&bits,&v,sizeof(bits));
+        digest=(digest^bits)*1099511628211ull;
+      }
+    }
+    double times[7];
+    for(auto& time:times) {
+      auto start=Time::getHighResolutionTicks();
+      for(int i=0;i<256;++i) engine->process(64);
+      time=Time::highResolutionTicksToSeconds(Time::getHighResolutionTicks()-start)*1.e6/256;
+    }
+    std::sort(times,times+7);
+    std::cout<<"Patch benchmark rate="<<synth.getSampleRate()<<" block=64 voices="<<voices
+             <<" osc="<<count<<" us="<<times[3]<<" peak="<<peak<<" hash="<<digest<<newLine;
+    ok=ok&&valid&&(count?peak>.00001f:peak<.00001f);
+    engine->allSoundsOff();
+  }
+  synth.loadInitPreset();
+}
