@@ -3,9 +3,9 @@
 #include "modular_patch_graph.h"
 namespace vita_mod {
 struct ControlSourceSpec { const char* binding; const char* name; Kind kind; Scope scope; };
-constexpr int kControlSources=36;
+
 inline const ControlSourceSpec& controlSourceSpec(int index) {
-  static const ControlSourceSpec specs[kControlSources]={
+  static const ControlSourceSpec specs[]={
     {"macro_control_1","MACRO 1",Kind::Macro,Scope::Global},{"macro_control_2","MACRO 2",Kind::Macro,Scope::Global},
     {"macro_control_3","MACRO 3",Kind::Macro,Scope::Global},{"macro_control_4","MACRO 4",Kind::Macro,Scope::Global},
     {"macro_control_5","MACRO 5",Kind::Macro,Scope::Global},{"macro_control_6","MACRO 6",Kind::Macro,Scope::Global},
@@ -23,13 +23,47 @@ inline const ControlSourceSpec& controlSourceSpec(int index) {
     {"lift","LIFT",Kind::Control,Scope::Voice},{"note_in_octave","OCT NOTE",Kind::Control,Scope::Voice},
     {"aftertouch","PRESSURE",Kind::Control,Scope::Voice},{"slide","SLIDE",Kind::Control,Scope::Voice},
     {"stereo","STEREO",Kind::Control,Scope::Global},{"random","RAND",Kind::Control,Scope::Voice},
-    {"pitch_wheel","PITCH WHL",Kind::Control,Scope::Voice},{"mod_wheel","MOD WHL",Kind::Control,Scope::Voice}
+    {"pitch_wheel","PITCH WHL",Kind::Control,Scope::Voice},{"mod_wheel","MOD WHL",Kind::Control,Scope::Voice},
+    // Append private slots so existing source and depth indices never move.
+    {"env_7","ENV 7",Kind::Envelope,Scope::Voice},
+    {"env_8","ENV 8",Kind::Envelope,Scope::Voice},
+    {"env_9","ENV 9",Kind::Envelope,Scope::Voice},
+    {"env_10","ENV 10",Kind::Envelope,Scope::Voice},
+    {"env_11","ENV 11",Kind::Envelope,Scope::Voice},
+    {"env_12","ENV 12",Kind::Envelope,Scope::Voice},
+    {"lfo_9","LFO 9",Kind::Lfo,Scope::Voice},
+    {"lfo_10","LFO 10",Kind::Lfo,Scope::Voice},
+    {"lfo_11","LFO 11",Kind::Lfo,Scope::Voice},
+    {"lfo_12","LFO 12",Kind::Lfo,Scope::Voice},
+    {"lfo_13","LFO 13",Kind::Lfo,Scope::Voice},
+    {"lfo_14","LFO 14",Kind::Lfo,Scope::Voice},
+    {"lfo_15","LFO 15",Kind::Lfo,Scope::Voice},
+    {"lfo_16","LFO 16",Kind::Lfo,Scope::Voice},
+    {"random_5","RAND 5",Kind::Random,Scope::Voice},
+    {"random_6","RAND 6",Kind::Random,Scope::Voice},
+    {"random_7","RAND 7",Kind::Random,Scope::Voice},
+    {"random_8","RAND 8",Kind::Random,Scope::Voice}
   };
+  static_assert(sizeof(specs)/sizeof(specs[0])==kControlSources,"Catalog length mismatch");
   return specs[index];
 }
 inline int controlSourceIndex(const std::string& binding) {
   for(int i=0;i<kControlSources;++i) if(binding==controlSourceSpec(i).binding) return i;
   return -1;
+}
+inline int sourceGroup(int index) {
+  if(index<0 || index>=kControlSources) return -1;
+  switch(controlSourceSpec(index).kind) {
+    case Kind::Macro: return 0;
+    case Kind::Envelope: return 1;
+    case Kind::Lfo: return 2;
+    case Kind::Random: return 3;
+    default: return 4;
+  }
+}
+inline int lfoSlot(const std::string& name) {
+  if(sourceGroup(controlSourceIndex(name))!=2) return -1;
+  return std::stoi(name.substr(4))-1;
 }
 inline Module controlSourceModule(int index) {
   const auto& spec=controlSourceSpec(index);

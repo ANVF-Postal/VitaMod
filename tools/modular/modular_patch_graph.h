@@ -13,6 +13,7 @@
 
 namespace vita_mod {
 using ModuleId = uint64_t;
+constexpr int kControlSources=54;
 enum class Kind { Oscillator, Sampler, Filter, Effect, FxLane, Master, Macro, Envelope, Lfo, Random, Control };
 enum class Scope { Voice, Global };
 enum class PortKind { AudioIn, AudioOut, ControlOut, Parameter };
@@ -108,7 +109,7 @@ class PatchGraph {
     // Voice-to-global modulation needs an explicit voice-reduction rule.
     if (modulation && source->scope == Scope::Voice && dest->scope == Scope::Global)
       return false;
-    if (c.depth_source < 0 || c.depth_source > 36 || (audio_route && c.depth_source)) return false;
+    if (c.depth_source < 0 || c.depth_source > kControlSources || (audio_route && c.depth_source)) return false;
     if (audio_route ? c.amount != 1.0f : !(c.amount >= -1.0f && c.amount <= 1.0f)) return false;
     for (const auto& edge : s.cables)
       if (edge.from == c.from && edge.to == c.to) return false;

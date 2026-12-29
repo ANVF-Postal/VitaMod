@@ -113,7 +113,13 @@ Both oscillator warp names now clip to the rack viewport. Scroll the labels behi
 
 In v1.32.0, right-click an envelope, LFO or random generator header and choose Duplicate. The copy appears immediately after its source if a free slot exists. It inherits parameter values and the LFO curve. Existing matrix routes, cable depth sources and OUT/FX envelope assignments stay with the original.
 
-Each rack entry has a patch-local ID independent of its position and native control name. Reusing a deleted slot allocates a new ID. Older presets receive IDs on load. Host automation and audio routes still address native controls. The current capacities remain six envelopes, eight LFOs and four random generators. Before expanding them, test private control banks, modulation fan-in, polyphonic CPU cost and automation recall.
+Each rack entry has a patch-local ID independent of its position and native control name. Reusing a deleted slot allocates a new ID. Older presets receive IDs on load. Host automation and audio routes still address native controls. ### Expanded banks (v1.33.0)
+
+Use + ENV, + LFO and + RAND to add up to 12 envelopes, 16 LFOs and 8 random generators. Added sources can drive the native matrix, patch routes and cable depth. The extended slots save with the preset and do not add DAW automation parameters. Existing source indices are unchanged. Loading a shorter preset resets unused LFO shapes to triangles.
+
+OUT and FX can select ENV 1 through ENV 12. Host automation keeps its existing six choices. ENV 7 through ENV 12 are preset-only selections, so an automated host change to a bus selector will override them. Use a copy of your patch for older versions.
+
+The routing plan measures 8,032 bytes in the Linux test build, leaving 160 bytes of the current budget. Before extending the catalog again, review the 64-bit source mask, plan storage and processor cost. Compare CPU for a basic held note and a full rack. Envelope processors currently track notes continuously for output switching.
 
 ## 5. Complete patch management
 

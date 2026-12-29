@@ -594,3 +594,58 @@
   ok=ok&&copied&&kept&&fresh&&legacy;
   synth.loadInitPreset();
 }
+{
+  using namespace vita_mod;
+  synth.loadInitPreset();
+  auto legacy=synth.saveToJson();
+  legacy["synth_version"]="1.32.0";
+  auto& old=legacy["settings"];
+  while(old["lfos"].size()>8) old["lfos"].erase(old["lfos"].size()-1);
+  for(const auto& c:controls) if(patchOnlyParameter(c.first) &&
+      (c.first.find("lfo_")==0 || c.first.find("env_")==0 || c.first.find("random_")==0))
+    old.erase(c.first);
+  bool boundary=!patchOnlyParameter("env_6_attack") && patchOnlyParameter("env_7_attack") &&
+      !patchOnlyParameter("random_4_frequency") && patchOnlyParameter("random_5_frequency") &&
+      !patchOnlyParameter("lfo_8_frequency") && patchOnlyParameter("lfo_9_frequency") &&
+      controlSourceIndex("velocity")==27 && controlSourceIndex("random")==33;
+  synth.setModulatorOrder("env_1,lfo_1,env_12,random_8,");
+  synth.getLfoSource(0)->initSquare();
+  controls.at("lfo_1_frequency")->set(3.f);
+  bool copied=synth.copyModulatorSettings("lfo_1","lfo_16") &&
+      synth.getLfoSource(15)->getName()=="Square" && controls.at("lfo_16_frequency")->value()==3.f;
+  synth.setModulatorOrder("env_1,lfo_1,env_12,lfo_16,random_8,");
+  RackSources active(&synth);
+  bool menus=active.has(controlSourceIndex("env_12")) && active.allows("lfo_16_frequency") &&
+      active.has(controlSourceIndex("random_8")) && !active.allows("lfo_10_frequency") &&
+      !active.allows("env_11_attack") && !active.allows("random_7_frequency");
+  controls.at("env_12_rack_present")->set(1.f);
+  controls.at("out_envelope")->set(11.f);
+  controls.at("fx_envelope")->set(11.f);
+  controls.at("env_12_attack")->set(0.f);
+  controls.at("env_12_sustain")->set(1.f);
+  PatchGraph rack;
+  auto osc=rack.add(audioModule(Kind::Oscillator));
+  auto master=rack.add(audioModule(Kind::Master));
+  auto lfo=rack.add(controlSourceModule(controlSourceIndex("lfo_16")));
+  auto env=rack.add(controlSourceModule(controlSourceIndex("env_12")));
+  Cable pitch{{lfo,"out"},{osc,"pitch"},.2f,controlSourceIndex("random_8")+1};
+  bool routed=audioConnect(rack,osc,master) && rack.connect(pitch) &&
+      rack.connect({{env,"out"},{osc,"phase"},.1f}) && synth.setModularAudioGraph(rack.state()) &&
+      synth.connectModulation("random_8","osc_1_pan");
+  auto saved=synth.saveToJson();
+  float peak=rawNotePeak();
+  synth.loadInitPreset();
+  GraphState state;
+  bool recall=synth.loadFromJson(saved) && synth.getModularAudioGraph(state) &&
+      state.cables==rack.state().cables && synth.getSourceConnections("random_8").size()==1 &&
+      synth.modulatorId("env_12") && synth.modulatorId("lfo_16") && synth.modulatorId("random_8") &&
+      controls.at("out_envelope")->value()==11.f && controls.at("fx_envelope")->value()==11.f &&
+      synth.getLfoSource(15)->getName()=="Square" && rawNotePeak()>.001f;
+  bool clean=synth.loadFromJson(legacy) && synth.getLfoSource(15)->getName()=="Triangle" &&
+      !synth.modulatorId("lfo_16") && !synth.hasModularControlSource("random_8") &&
+      controls.at("env_12_rack_present")->value()==0.f && controls.at("out_envelope")->value()==0.f;
+  std::cout<<"Expanded banks host, copy, menu, routing, recall, legacy, peak "
+           <<boundary<<" "<<copied<<" "<<menus<<" "<<routed<<" "<<recall<<" "<<clean<<" "<<peak<<newLine;
+  ok=ok&&boundary&&copied&&menus&&routed&&recall&&clean&&peak>.001f;
+  synth.loadInitPreset();
+}

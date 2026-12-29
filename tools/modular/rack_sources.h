@@ -11,7 +11,7 @@ inline std::string normalizeModulators(const std::string& order) {
     auto end=order.find(',',start);
     auto name=order.substr(start,end-start);
     int i=controlSourceIndex(name);
-    if(i>=8 && i<26 && (","+result).find(","+name+",")==std::string::npos)
+    if(sourceGroup(i)>=1 && sourceGroup(i)<=3 && (","+result).find(","+name+",")==std::string::npos)
       result+=name+",";
     if(end==std::string::npos) break;
     start=end+1;
@@ -25,7 +25,8 @@ struct ModulatorInstances {
   std::map<std::string,uint64_t> ids;
   static int group(const std::string& key) {
     int i=controlSourceIndex(key);
-    return i<8 || i>=26 ? -1 : i<14 ? 0 : i<22 ? 1 : 2;
+    int g=sourceGroup(i);
+    return g>=1 && g<=3 ? g-1 : -1;
   }
   uint64_t id(const std::string& key) const {
     auto it=ids.find(key);
@@ -62,11 +63,12 @@ struct RackSources {
   bool has(int index) const {
     if(index<0 || index>=kControlSources) return false;
     if(index<8) return macros.find(char('1'+index))!=std::string::npos;
-    if(index==8 || index>=26) return true;
+    if(index==8 || sourceGroup(index)==4) return true;
     return order.find(","+std::string(controlSourceSpec(index).binding)+",")!=std::string::npos;
   }
   bool allows(const std::string& key) const {
-    for(int i=0;i<26;++i) {
+    for(int i=0;i<kControlSources;++i) {
+      if(sourceGroup(i)==4) continue;
       std::string name=controlSourceSpec(i).binding;
       if(key==name || key.compare(0,name.size()+1,name+"_")==0) return has(i);
     }

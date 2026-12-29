@@ -86,7 +86,7 @@ int main() {
   assert(graphHasControlSource(state,"macro_control_8"));
   assert(patch.load(state) && patch.setDepth(self.from,self.to,.75f));
   assert(graphRoutes(patch.state())[0].cable.depth_source==8);
-  assert(!editRoute(state,routes[0].cable,57));
+  assert(!editRoute(state,routes[0].cable,21+kControlSources));
   for(const char* key:{"pitch","phase","level","wave_warp","spectral_warp"}) {
     PatchGraph test;
     auto id=test.add(audioModule(Kind::Oscillator));
