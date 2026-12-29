@@ -171,6 +171,7 @@ def install_comparison(patch):
     replace(path,marker,harness+marker)
 
 if args.reference:
+    replace('src/standalone/main.cpp','#include "tuning.h"', '#include "tuning.h"\n#include "sound_engine.h"\n#include <cmath>')
     install_comparison(False)
     raise SystemExit(0)
 
