@@ -47,13 +47,12 @@ class VoicePatchRouter : public SynthModule {
     if(direct) {
       for(int j=0;j<plan.oscillator_count;++j) {
         int slot=plan.oscillator_slots[j];
-        if(!core(slot) || !p->patchOscillatorActive(slot)) {
+        if(!plan.destinations(slot) || !core(slot) || !p->patchOscillatorActive(slot)) {
           p->silencePatchOscillator(core(slot),slot,num_samples);
           continue;
         }
         renderPlain(slot);
-        if(plan.destinations(slot))
-          f->routePatchSignal(plan.destinations(slot),p->patchSignal(slot),num_samples);
+        f->routePatchSignal(plan.destinations(slot),p->patchSignal(slot),num_samples);
       }
       for(int slot=R::kOscillators;slot<R::kGenerators;++slot)
         if(plan.destinations(slot)) f->routePatchSignal(plan.destinations(slot),p->patchSignal(slot),num_samples);
@@ -72,20 +71,15 @@ class VoicePatchRouter : public SynthModule {
     auto deps=plan.renderDependencies(wave_enabled,spectral_enabled);
     uint64_t active=has_sampler?(1ull<<R::kOscillators):0;
     if(second) active|=1ull<<(R::kOscillators+1);
-    // Do not render a filter with no consumer. A filter used solely as a
-    // modulation source still runs, even if it has no ordinary audio route.
-    uint64_t referenced=0;
-    for(auto d:deps) referenced|=d;
-    for(auto paired:plan.return_filter) if(paired) referenced|=1ull<<(R::kGenerators+paired-1);
     for(int i=R::kGenerators;i<R::kSources;++i)
-      if(plan.destinations(i) || (referenced&(1ull<<i))) active|=uint64_t(1ull<<i);
+      if(plan.instances[i]) active|=1ull<<i;
     for(int j=0;j<plan.oscillator_count;++j) {
       int i=plan.oscillator_slots[j];
       if(!core(i) || !p->patchOscillatorActive(i)) continue;
       active|=uint64_t(1ull<<i);
       deps[i]|=p->patchLegacyDependencies(i);
     }
-    auto schedule=vita_mod::VoiceSchedule::build(deps,active);
+    auto schedule=vita_mod::VoiceSchedule::build(deps,plan.audibleSources(deps,active));
     for(int i=0;i<R::kOscillators;++i)
       if((i<3 || plan.instances[i]) && !(schedule.runs&(1ull<<i)))
         p->silencePatchOscillator(core(i),i,num_samples);

@@ -652,7 +652,9 @@
 // Report render time only. Runner speed varies, so correctness never depends on timing.
 {
   using namespace vita_mod;
-  for(int voices:{1,8}) for(int count:{0,1,8}) {
+  for(int voices:{1,8}) for(int scenario:{0,1,8,-8}) {
+    const bool disconnected=scenario<0;
+    const int count=std::abs(scenario);
     synth.loadInitPreset();
     controls.at("oversampling")->set(1.f);
     engine->checkOversampling();
@@ -669,7 +671,7 @@
       controls.at(prefix+"level")->set(.25f);
       controls.at(prefix+"transpose")->set(float(i));
       auto id=graph.add(audioModule(Kind::Oscillator,i));
-      valid=audioConnect(graph,id,fx)&&valid;
+      if(!disconnected) valid=audioConnect(graph,id,fx)&&valid;
     }
     valid=valid && synth.setModularAudioGraph(graph.state());
     engine->allSoundsOff();
@@ -696,28 +698,38 @@
     auto general=normal;
     general.direct_only=false;
     general.modulated_oscillators=~uint32_t(0);
+    // Compare the same eight enabled slots connected vs unplugged.
+    if(disconnected) {
+      general=normal;
+      for(int i=0;i<count;++i) general.routes[i]=AudioPlan::kEffects;
+    }
     double times[2][10]{}, ratios[10]{};
     for(int trial=0;trial<10;++trial) {
       for(int turn=0;turn<2;++turn) {
         int mode=turn^(trial&1);
         for(int i=kHostEnvelopes;i<vital::kNumEnvelopes;++i)
-          controls.at("env_"+std::to_string(i+1)+"_rack_present")->set(mode?0.f:1.f);
+          controls.at("env_"+std::to_string(i+1)+"_rack_present")->set((mode||disconnected)?0.f:1.f);
         valid=engine->setModularAudioRouting(mode?normal:general)&&valid;
         for(int i=0;i<16;++i) engine->process(64);
         auto start=Time::getHighResolutionTicks();
         for(int i=0;i<128;++i) engine->process(64);
         times[mode][trial]=Time::highResolutionTicksToSeconds(Time::getHighResolutionTicks()-start)*1.e6/128;
         valid=valid && engine->getNumActiveVoices()==voices;
+        if(disconnected && mode==0) {
+          float resumed=0.f;
+          for(int i=0;i<64;++i) resumed=std::max(resumed,std::abs(engine->output(0)->buffer[i][0]));
+          valid=valid && resumed>.00001f;
+        }
       }
       ratios[trial]=times[1][trial]/times[0][trial];
     }
     for(auto& row:times) std::sort(row,row+10);
     std::sort(ratios,ratios+10);
     std::cout<<"Patch benchmark rate="<<synth.getSampleRate()<<" block=64 voices="<<voices
-             <<" osc="<<count<<" general_us="<<(times[0][4]+times[0][5])*.5
-             <<" optimized_us="<<(times[1][4]+times[1][5])*.5
+             <<" osc="<<count<<(disconnected?" connected_us=":" general_us=")<<(times[0][4]+times[0][5])*.5
+             <<(disconnected?" unplugged_us=":" optimized_us=")<<(times[1][4]+times[1][5])*.5
              <<" saved_pct="<<100.-50.*(ratios[4]+ratios[5])<<" peak="<<peak<<" hash="<<digest<<newLine;
-    ok=ok&&valid&&(count?peak>.00001f:peak<.00001f);
+    ok=ok&&valid&&((count&&!disconnected)?peak>.00001f:peak<.00001f);
     engine->allSoundsOff();
   }
   synth.loadInitPreset();

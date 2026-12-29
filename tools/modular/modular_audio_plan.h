@@ -119,6 +119,28 @@ struct AudioPlan {
       deps[i]&=~(1ull<<(kGenerators+return_filter[i]-1));
     return deps;
   }
+  // Follow live consumers backwards. A paired filter runs inside the
+  // oscillator, so its edge exists here but not in the topological sort.
+  uint64_t audibleSources(const std::array<uint64_t,kSources>& deps,uint64_t active) const {
+    uint64_t needed=0;
+    for(int i=0;i<kSources;++i)
+      if(routes[i]&(kEffects|kMaster)) needed|=1ull<<i;
+    needed&=active;
+    uint64_t pending=needed;
+    while(pending) {
+      for(int i=0;i<kSources && pending;++i) {
+        const auto bit=1ull<<i;
+        if(!(pending&bit)) continue;
+        pending&=~bit;
+        uint64_t inputs=deps[i];
+        if(i<kOscillators && return_filter[i])
+          inputs|=1ull<<(kGenerators+return_filter[i]-1);
+        pending|=inputs&active&~needed;
+        needed|=inputs&active;
+      }
+    }
+    return needed;
+  }
   // Both signal routes and parameter modulation are dependencies.
   std::array<uint64_t,kSources> dependencies(uint64_t wave_enabled=~0ull,
                                              uint64_t spectral_enabled=~0ull) const {

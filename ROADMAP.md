@@ -151,3 +151,7 @@ Add a voice-local module with two audio inputs, A (carrier) and B (modulator), a
 ## Release checks
 
 Exercise multiple sample rates, host buffer sizes, voice counts, long editing sessions and user assets. Check standalone and plugin behavior, automation recall, accessibility and packaging. Document any intentional sound differences. Phase numbers describe sequencing, not promised release versions.
+
+### Disconnected oscillator paths
+
+Skip oscillator DSP outside the active paths to FX and OUT. Follow filter inputs, modulation, native FM/RM and paired returns. Sleeping oscillators stop advancing phase and clear feedback. Voice tracking, envelopes, sampler preparation and effects still have a cost. Benchmark eight enabled oscillators connected and unplugged with held notes.

@@ -9,6 +9,27 @@
 #include <cassert>
 using namespace vita_mod;
 int main(){
+{
+ AudioPlan p{};
+ constexpr int f=AudioPlan::kGenerators;
+ constexpr uint64_t filter=1ull<<f;
+ std::array<uint64_t,AudioPlan::kSources> deps{};
+ deps[f]=1;
+ deps[0]=2;
+ deps[1]=4;
+ deps[3]=16;
+ p.routes[0]=AudioPlan::filterBit(0);
+ assert(!p.audibleSources(deps,~0ull));
+ p.routes[f]=AudioPlan::kEffects;
+ assert(p.audibleSources(deps,~0ull)==(filter|7));
+ assert(p.audibleSources(deps,~2ull)==(filter|1));
+ p.routes[f]=0;
+ p.routes[0]=AudioPlan::kMaster;
+ p.return_filter[0]=1;
+ assert(p.audibleSources(deps,~0ull)==(filter|7));
+ deps[2]=1;
+ assert(p.audibleSources(deps,~0ull)==(filter|7));
+}
 for(auto kind:{Kind::Oscillator,Kind::Filter}){
  int max=kVoiceBudget;
  for(int i=0;i<max;i++) {
