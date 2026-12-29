@@ -125,7 +125,7 @@ The routing plan measures 8,056 bytes in the Linux test build, leaving 136 bytes
 
 Direct generator patches bypass dependency scheduling when no parameter cables, routed filters or native oscillator FM/RM dependencies require it. The router checks live warp changes every batch. More complex patches still use the regular scheduler. Oscillators without incoming parameter cables skip the modulation scans.
 
-ENV 1–6 keep tracking held notes for host automation. ENV 7–12 run when present, selected for OUT or FX, or used by native or graph modulation. Check switching OUT and FX during held notes. The standalone self-test logs median render time for 64-sample blocks with one and eight held notes and 0, 1 and 8 oscillators through FX. Timing is diagnostic and varies by machine.
+ENV 1–6 keep tracking held notes for host automation. ENV 7–12 run when present, selected for OUT or FX, or used by native or graph modulation. Check switching OUT and FX during held notes. The standalone self-test logs median render time for 64-sample blocks with one and eight held notes and 0, 1 and 8 oscillators through FX. Each run alternates the normal path with a reference that forces general scheduling and all 12 envelopes. It reports the median of 10 paired timing ratios. This isolates the two changes on one machine. It is not a comparison with stock Vital or a DAW CPU meter.
 
 ## 5. Complete patch management
 

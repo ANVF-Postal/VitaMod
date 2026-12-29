@@ -688,15 +688,35 @@
         digest=(digest^bits)*1099511628211ull;
       }
     }
-    double times[7];
-    for(auto& time:times) {
-      auto start=Time::getHighResolutionTicks();
-      for(int i=0;i<256;++i) engine->process(64);
-      time=Time::highResolutionTicksToSeconds(Time::getHighResolutionTicks()-start)*1.e6/256;
+    // Same process, same held voices, alternating order. The reference
+    // forces the general scheduler and keeps all envelopes tracking notes.
+    // Plan publication, presence changes and settling are outside the timer.
+    AudioPlan normal;
+    valid=compileAudioPlan(graph.state(),normal) && normal.direct_only && valid;
+    auto general=normal;
+    general.direct_only=false;
+    general.modulated_oscillators=~uint32_t(0);
+    double times[2][10]{}, ratios[10]{};
+    for(int trial=0;trial<10;++trial) {
+      for(int turn=0;turn<2;++turn) {
+        int mode=turn^(trial&1);
+        for(int i=kHostEnvelopes;i<vital::kNumEnvelopes;++i)
+          controls.at("env_"+std::to_string(i+1)+"_rack_present")->set(mode?0.f:1.f);
+        valid=engine->setModularAudioRouting(mode?normal:general)&&valid;
+        for(int i=0;i<16;++i) engine->process(64);
+        auto start=Time::getHighResolutionTicks();
+        for(int i=0;i<128;++i) engine->process(64);
+        times[mode][trial]=Time::highResolutionTicksToSeconds(Time::getHighResolutionTicks()-start)*1.e6/128;
+        valid=valid && engine->getNumActiveVoices()==voices;
+      }
+      ratios[trial]=times[1][trial]/times[0][trial];
     }
-    std::sort(times,times+7);
+    for(auto& row:times) std::sort(row,row+10);
+    std::sort(ratios,ratios+10);
     std::cout<<"Patch benchmark rate="<<synth.getSampleRate()<<" block=64 voices="<<voices
-             <<" osc="<<count<<" us="<<times[3]<<" peak="<<peak<<" hash="<<digest<<newLine;
+             <<" osc="<<count<<" general_us="<<(times[0][4]+times[0][5])*.5
+             <<" optimized_us="<<(times[1][4]+times[1][5])*.5
+             <<" saved_pct="<<100.-50.*(ratios[4]+ratios[5])<<" peak="<<peak<<" hash="<<digest<<newLine;
     ok=ok&&valid&&(count?peak>.00001f:peak<.00001f);
     engine->allSoundsOff();
   }
