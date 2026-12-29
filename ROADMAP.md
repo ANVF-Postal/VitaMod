@@ -119,7 +119,13 @@ Use + ENV, + LFO and + RAND to add up to 12 envelopes, 16 LFOs and 8 random gene
 
 OUT and FX can select ENV 1 through ENV 12. Host automation keeps its existing six choices. ENV 7 through ENV 12 are preset-only selections, so an automated host change to a bus selector will override them. Use a copy of your patch for older versions.
 
-The routing plan measures 8,032 bytes in the Linux test build, leaving 160 bytes of the current budget. Before extending the catalog again, review the 64-bit source mask, plan storage and processor cost. Compare CPU for a basic held note and a full rack. Envelope processors currently track notes continuously for output switching.
+The routing plan measures 8,056 bytes in the Linux test build, leaving 136 bytes of the current budget. Before extending the catalog again, review the 64-bit source mask, plan storage and processor cost. Compare CPU for a basic held note and a full rack.
+
+### Voice rendering (v1.34.0)
+
+Direct generator patches bypass dependency scheduling when no parameter cables, routed filters or native oscillator FM/RM dependencies require it. The router checks live warp changes every batch. More complex patches still use the regular scheduler. Oscillators without incoming parameter cables skip the modulation scans.
+
+ENV 1–6 keep tracking held notes for host automation. ENV 7–12 run when present, selected for OUT or FX, or used by native or graph modulation. Check switching OUT and FX during held notes. The standalone self-test logs median render time for 64-sample blocks with one and eight held notes and 0, 1 and 8 oscillators through FX. Timing is diagnostic and varies by machine.
 
 ## 5. Complete patch management
 

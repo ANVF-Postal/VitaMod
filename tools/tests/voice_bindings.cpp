@@ -36,9 +36,23 @@ for(int count=0;count<=kVoiceBudget;count++) {
   }
   assert(compileAudioPlan(rack.state(),plan));
   assert(plan.renderDependencies(~0ull,~0ull)==plan.dependencies());
+  assert(plan.oscillator_count==count && plan.direct_only==(count==kVoiceBudget));
+  for(int slot=0;slot<count;++slot) assert(plan.oscillator_slots[slot]==slot);
   auto original=plan;
   assert(rack.add(audioModule(count?Kind::Filter:Kind::Oscillator,0)));
   assert(!compileAudioPlan(rack.state(),plan) && original==plan);
+}
+{
+  PatchGraph sparse;
+  auto high=sparse.add(audioModule(Kind::Oscillator,23));
+  auto low=sparse.add(audioModule(Kind::Oscillator,1));
+  auto master=sparse.add(audioModule(Kind::Master));
+  assert(audioConnect(sparse,high,master) && compileAudioPlan(sparse.state(),plan));
+  assert(plan.direct_only && plan.oscillator_count==2 && plan.oscillator_slots[0]==1 && plan.oscillator_slots[1]==23);
+  assert(sparse.connect({{low,"out"},{high,"wave_warp"},.5f}) && compileAudioPlan(sparse.state(),plan));
+  assert(!plan.direct_only && plan.modulated_oscillators==(1u<<23));
+  assert(sparse.erase(low)==EditResult::Changed && compileAudioPlan(sparse.state(),plan));
+  assert(plan.direct_only && !plan.modulated_oscillators && plan.oscillator_count==1);
 }
 std::cout<<"All 25 rack splits and transactional overflow rejection passed\n";
 }

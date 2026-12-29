@@ -41,6 +41,11 @@ struct AudioPlan {
   std::array<uint8_t,kOscillators> return_filter{};
   uint64_t second_sampler_mask=0;
   bool explicit_graph=false;
+  // Derived on publication. Keep the ordinary slot order for identical sums.
+  bool direct_only=false;
+  uint8_t oscillator_count=0;
+  std::array<uint8_t,kOscillators> oscillator_slots{};
+  uint32_t modulated_oscillators=0;
   std::array<uint32_t,kSources> routes{};
   std::array<uint8_t,kFilters> filter_order{};
   std::array<ModuleId,kAllSources> instances{};
@@ -255,6 +260,9 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
   for(const auto& m:state.modules) if(m.sample_source &&
       m.sample_source==next.instances[AudioPlan::kOscillators+1])
     next.second_sampler_mask|=1ull<<bindings.at(m.id).source;
+  next.direct_only=true;
+  for(int slot=0;slot<AudioPlan::kOscillators;++slot)
+    if(next.instances[slot]) next.oscillator_slots[next.oscillator_count++]=uint8_t(slot);
   bool fx_to_master=false;
   for(const auto& cable:state.cables) {
     if(cable.depth_source<0 || cable.depth_source>kControlSources) return false;
@@ -270,6 +278,9 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
     else if(!b.cutoff.empty() && cable.to.port==b.cutoff) {modulation=&next.cutoff;dest-=AudioPlan::kGenerators;}
     else if(b.filter_params.count(cable.to.port)) { modulation=&next.filter_params[filterParamIndex(cable.to.port)]; dest-=AudioPlan::kGenerators; }
     if(modulation) {
+      next.direct_only=false;
+      if(dest>=0 && dest<AudioPlan::kOscillators && b.source<AudioPlan::kOscillators)
+        next.modulated_oscillators|=1u<<dest;
       if(a.source<0 || a.source>=AudioPlan::kAllSources || dest<0 || dest>=int(modulation->size()) ||
          cable.from.port!=a.output || a.output.empty() ||
          !AudioPlan::addMod(*modulation,dest,a.source,cable.amount,cable.depth_source)) return false;
@@ -284,6 +295,8 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
       fx_to_master=true; continue;
     }
     if(a.source<0 || !b.destination) return false;
+    if(a.source>=AudioPlan::kGenerators || (b.destination&(AudioPlan::kEffects-1u)))
+      next.direct_only=false;
     next.routes[a.source]|=b.destination;
   }
   if(fx && !fx_to_master) return false;

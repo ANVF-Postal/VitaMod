@@ -33,9 +33,39 @@ class VoicePatchRouter : public SynthModule {
     const bool second=plan.instances[R::kOscillators+1]!=0;
     p->preparePatch(num_samples,has_sampler,second);
     f->preparePatch(num_samples);
+    auto renderPlain=[&](int slot) {
+      auto* dsp=core(slot);
+      dsp->setSampleOutput(p->sampleModulationOutput((plan.second_sampler_mask&(1ull<<slot))!=0));
+      // Pass empty modulation through the normal renderer to retire old feedback.
+      p->processPatchOscillator(dsp,slot,num_samples,nullptr,0.f,nullptr,0.f,nullptr,0.f);
+    };
+    // Native FM/RM can change without publishing a plan. Check it before
+    // rendering anything, so a live edit can fall back in the same batch.
+    bool direct=plan.direct_only;
+    for(int j=0;direct && j<plan.oscillator_count;++j)
+      if(p->patchLegacyDependencies(plan.oscillator_slots[j])) direct=false;
+    if(direct) {
+      for(int j=0;j<plan.oscillator_count;++j) {
+        int slot=plan.oscillator_slots[j];
+        if(!core(slot) || !p->patchOscillatorActive(slot)) {
+          p->silencePatchOscillator(core(slot),slot,num_samples);
+          continue;
+        }
+        renderPlain(slot);
+        if(plan.destinations(slot))
+          f->routePatchSignal(plan.destinations(slot),p->patchSignal(slot),num_samples);
+      }
+      for(int slot=R::kOscillators;slot<R::kGenerators;++slot)
+        if(plan.destinations(slot)) f->routePatchSignal(plan.destinations(slot),p->patchSignal(slot),num_samples);
+      // Unrouted filters may have been in a return pair in the last patch.
+      for(int slot=R::kGenerators;slot<R::kSources;++slot) if(plan.instances[slot])
+        if(auto* state=instances_->get(slot,*batch_)) state->return_owner=0;
+      return;
+    }
     uint64_t wave_enabled=0,spectral_enabled=0;
-    for(int i=0;i<R::kOscillators;++i) {
-      if(!plan.instances[i]) continue;
+    for(int j=0;j<plan.oscillator_count;++j) {
+      int i=plan.oscillator_slots[j];
+      if(!(plan.modulated_oscillators&(1u<<i))) continue;
       if(p->patchWarpEnabled(i,false)) wave_enabled|=uint64_t(1ull<<i);
       if(p->patchWarpEnabled(i,true)) spectral_enabled|=uint64_t(1ull<<i);
     }
@@ -49,7 +79,9 @@ class VoicePatchRouter : public SynthModule {
     for(auto paired:plan.return_filter) if(paired) referenced|=1ull<<(R::kGenerators+paired-1);
     for(int i=R::kGenerators;i<R::kSources;++i)
       if(plan.destinations(i) || (referenced&(1ull<<i))) active|=uint64_t(1ull<<i);
-    for(int i=0;i<R::kOscillators;++i) if(core(i) && p->patchOscillatorActive(i)) {
+    for(int j=0;j<plan.oscillator_count;++j) {
+      int i=plan.oscillator_slots[j];
+      if(!core(i) || !p->patchOscillatorActive(i)) continue;
       active|=uint64_t(1ull<<i);
       deps[i]|=p->patchLegacyDependencies(i);
     }
@@ -191,7 +223,9 @@ class VoicePatchRouter : public SynthModule {
     for(int step=0;step<schedule.count;++step) {
       int slot=schedule.order[step];
       auto destinations=plan.destinations(slot);
-      if(slot<R::kOscillators) {
+      if(slot<R::kOscillators && !(plan.modulated_oscillators&(1u<<slot)) && !plan.return_filter[slot]) {
+        renderPlain(slot);
+      } else if(slot<R::kOscillators) {
         delayed=plan.return_filter[slot]?R::kGenerators+plan.return_filter[slot]-1:-1;
         auto pitch=modulation(plan.pitch,slot,0,true),phase=modulation(plan.phase,slot,1,true);
         auto level=modulation(plan.amplitude,slot,2,true);
@@ -257,7 +291,7 @@ class VoicePatchRouter : public SynthModule {
         int filter=slot-R::kGenerators;
         if(!(rendered&R::filterBit(filter))) prepareFilter(filter,nullptr);
       }
-      f->routePatchSignal(destinations,signal(slot),num_samples);
+      if(destinations) f->routePatchSignal(destinations,signal(slot),num_samples);
     }
   }
  private:

@@ -702,3 +702,29 @@
   }
   synth.loadInitPreset();
 }
+{
+  using namespace vita_mod;
+  synth.loadInitPreset();
+  PatchGraph patch;
+  auto osc=patch.add(audioModule(Kind::Oscillator));
+  auto master=patch.add(audioModule(Kind::Master));
+  bool valid=audioConnect(patch,osc,master)&&synth.setModularAudioGraph(patch.state());
+  controls.at("env_12_rack_present")->set(1.f);
+  controls.at("env_12_attack")->set(0.f);
+  controls.at("env_12_sustain")->set(1.f);
+  controls.at("env_1_sustain")->set(0.f);
+  controls.at("env_1_attack")->set(0.f);
+  controls.at("env_1_decay")->set(0.f);
+  controls.at("fx_envelope")->set(1.f);
+  engine->noteOn(60,.7f,0,0);
+  float silent=livePeak();
+  controls.at("out_envelope")->set(11.f);
+  float switched=livePeak();
+  engine->allSoundsOff();
+  controls.at("env_12_rack_present")->set(0.f);
+  float selected=rawNotePeak();
+  valid=valid && silent>=0.f && silent<.001f && switched>.001f && selected>.001f;
+  std::cout<<"Extended envelope held switch and bus-only selection "<<valid<<" "<<silent<<" "<<switched<<" "<<selected<<newLine;
+  ok=ok&&valid;
+  synth.loadInitPreset();
+}
