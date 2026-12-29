@@ -194,8 +194,9 @@ class VoicePatchRouter : public SynthModule {
       return {result,1.f};
     };
     uint32_t rendered=0;
-    auto prepareFilter=[&](int filter,FilterModule::ReturnPass* pass) {
-      int offset=pass?5:0;
+    uint32_t consumed[R::kFilters]{};
+    auto prepareFilter=[&](int filter,FilterModule::ReturnPass* pass,int stage=0) {
+      int offset=pass?5+stage*(1+vita_mod::kFilterParams):0;
       auto cutoff=modulation(plan.cutoff,filter,offset);
       PatchFilterSignals signals{};
       for(int i=0;i<vita_mod::kFilterParams;++i) {
@@ -235,7 +236,7 @@ class VoicePatchRouter : public SynthModule {
         float levelSelf=selfDepth(plan.amplitude,slot,&feedback.level);
         float waveSelf=wave_on?selfDepth(plan.wave_warp,slot,&feedback.wave):0.f;
         float spectralSelf=spectral_on?selfDepth(plan.spectral_warp,slot,&feedback.spectral):0.f;
-        FilterModule::ReturnPass pass;
+
         if(delayed>=0 && (schedule.runs&(1ull<<delayed))) {
           auto* batch=instances_->get(delayed,*batch_);
           auto connect=[&](const R::ModBank& bank,SynthOscillator::FeedbackGain& gain,float amount) {
@@ -260,17 +261,38 @@ class VoicePatchRouter : public SynthModule {
           if(wave_on) connect(plan.wave_warp,feedback.wave,1.f);
           if(spectral_on) connect(plan.spectral_warp,feedback.spectral,1.f);
           if(feedback.history) {
-            int filter=delayed-R::kGenerators;
-            auto previous=batch->last_model;
-            prepareFilter(filter,&pass);
-            if(batch->return_owner!=plan.instances[slot] || previous!=batch->last_model)
-              batch->delayed_output=0.f;
-            batch->return_owner=plan.instances[slot];
+            const auto path=plan.return_paths[slot];
+            auto& loop=*loop_;
+            loop.count=0;
+            bool reset=false;
+            for(int filter:plan.filter_order) {
+              const auto bit=R::filterBit(filter);
+              if(!(path&bit)) continue;
+              int j=loop.count++;
+              auto& stage=loop.stages[j];
+              stage=FilterModule::ReturnPass{};
+              loop.input[j]=(destinations&bit)!=0;
+              loop.outputs[j]=consumed[filter]=plan.filter(filter)&path;
+              loop.bits[j]=bit;
+              auto* state=instances_->get(R::kGenerators+filter,*batch_);
+              auto previous=state->last_model;
+              prepareFilter(filter,&stage,j);
+              bool on=stage.model!=nullptr;
+              reset|=state->return_owner!=plan.instances[slot] || previous!=state->last_model ||
+                     state->return_path!=path || state->return_edges!=consumed[filter] ||
+                     state->return_entry!=(destinations&path) || state->return_on!=on;
+              state->return_owner=plan.instances[slot];
+              state->return_path=path;
+              state->return_edges=consumed[filter];
+              state->return_entry=destinations&path;
+              state->return_on=on;
+            }
+            if(reset) batch->delayed_output=0.f;
             batch->delayed_output=batch->delayed_output & ~p->getResetMask(ProducersModule::kReset);
-            feedback.context=&pass;
-            feedback.tick=&FilterModule::ReturnPass::tick;
-            rendered|=R::filterBit(filter);
-            destinations&=~R::filterBit(filter);
+            feedback.context=&loop;
+            feedback.tick=&ReturnLoop::tick;
+            rendered|=path;
+            destinations&=~path;
           }
         }
         auto* dsp=core(slot);
@@ -283,6 +305,7 @@ class VoicePatchRouter : public SynthModule {
         if(scaled) dsp->setFeedbackGains({});
       } else if(slot>=R::kGenerators) {
         int filter=slot-R::kGenerators;
+        destinations&=~consumed[filter];
         if(!(rendered&R::filterBit(filter))) prepareFilter(filter,nullptr);
       }
       if(destinations) f->routePatchSignal(destinations,signal(slot),num_samples);
@@ -296,6 +319,26 @@ class VoicePatchRouter : public SynthModule {
   FiltersModule* filters_=nullptr;
   // Like Vital's existing output buffers, these are overwritten for each SIMD
   // voice batch, before use. No voice history is stored in scratch.
-  std::array<std::shared_ptr<Output>,6+vita_mod::kFilterParams> scratch_;
+  struct ReturnLoop {
+    static constexpr int capacity=vita_mod::AudioPlan::kFilters;
+    FilterModule::ReturnPass stages[capacity];
+    int count=0;
+    bool input[capacity]{};
+    uint32_t outputs[capacity]{},bits[capacity]{};
+    static poly_float tick(void* ctx,int n,poly_float audio) {
+      auto& loop=*static_cast<ReturnLoop*>(ctx);
+      poly_float sums[capacity];
+      for(int i=0;i<loop.count;++i) sums[i]=loop.input[i]?audio:poly_float(0.f);
+      poly_float value=0.f;
+      for(int i=0;i<loop.count;++i) {
+        value=FilterModule::ReturnPass::tick(&loop.stages[i],n,sums[i]);
+        for(int j=i+1;j<loop.count;++j)
+          if(loop.outputs[i]&loop.bits[j]) sums[j]+=value;
+      }
+      return value; // the terminal filter is last in topological order
+    }
+  };
+  std::shared_ptr<ReturnLoop> loop_=std::make_shared<ReturnLoop>();
+  std::array<std::shared_ptr<Output>,5+vita_mod::AudioPlan::kFilters*(1+vita_mod::kFilterParams)> scratch_;
 };
 }

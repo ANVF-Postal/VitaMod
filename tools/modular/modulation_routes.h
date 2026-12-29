@@ -6,10 +6,7 @@ namespace vita_mod {
 // A snapshot for inspection and editing only. The native bank and the graph
 // remain the sole owners of their respective render paths.
 inline bool isDirectReturn(const GraphState& state,const Cable& cable) {
-  if(cable.to.port=="in" || cable.from.module==cable.to.module) return false;
-  for(const auto& c:state.cables)
-    if(c.from.module==cable.to.module && c.to.module==cable.from.module && c.to.port=="in") return true;
-  return false;
+  return filterReturn(state,cable);
 }
 struct RouteView {
   enum class Signal { Audio, Control };

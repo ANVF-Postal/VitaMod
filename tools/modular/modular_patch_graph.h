@@ -53,6 +53,28 @@ struct GraphState {
   ModuleId next_id = 1;
 };
 
+// A return is a parameter cable from a downstream filter to its carrier.
+// Derive this from audio edges only, independently of cable insertion order.
+inline bool filterReturn(const GraphState& graph,const Cable& cable) {
+  if(cable.to.port=="in" || cable.from.module==cable.to.module) return false;
+  bool osc=false, filter=false;
+  for(const auto& m:graph.modules) {
+    if(m.id==cable.to.module) osc=m.kind==Kind::Oscillator;
+    if(m.id==cable.from.module) filter=m.kind==Kind::Filter;
+  }
+  if(!osc || !filter) return false;
+  std::set<ModuleId> seen;
+  std::vector<ModuleId> todo{cable.to.module};
+  while(!todo.empty()) {
+    auto id=todo.back(); todo.pop_back();
+    if(id==cable.from.module) return true;
+    if(!seen.insert(id).second) continue;
+    for(const auto& edge:graph.cables)
+      if(edge.from.module==id && edge.to.port=="in") todo.push_back(edge.to.module);
+  }
+  return false;
+}
+
 // Authoring-thread model. No allocations or graph mutation from the audio callback.
 // A future compiler publishes immutable, bounded DSP schedules to the audio thread.
 class PatchGraph {
@@ -114,17 +136,14 @@ class PatchGraph {
     for (const auto& edge : s.cables)
       if (edge.from == c.from && edge.to == c.to) return false;
     if (!delayed_feedback && reachable(s, c.to.module, c.from.module)) {
-      // Only a direct, paired filter return may close a non-local loop.
-      // Accept either cable insertion order. The plan checks the full schedule.
-      bool pair=false;
-      for(const auto& other:s.cables) {
-        if(other.from.module!=c.to.module || other.to.module!=c.from.module) continue;
-        if(modulation && source->kind==Kind::Filter && dest->kind==Kind::Oscillator &&
-           other.to.port=="in" && c.from.port=="out") pair=true;
-        if(audio_route && source->kind==Kind::Oscillator && dest->kind==Kind::Filter &&
-           other.from.port=="out" && other.to.port!="in") pair=true;
-      }
-      if(!pair) return false;
+      GraphState immediate=s;
+      immediate.cables.push_back(c);
+      const auto all=immediate;
+      auto& edges=immediate.cables;
+      edges.erase(std::remove_if(edges.begin(),edges.end(),[&](const Cable& e) {
+        return filterReturn(all,e);
+      }),edges.end());
+      if(!filterReturn(all,c) && reachable(immediate,c.to.module,c.from.module)) return false;
     }
     s.cables.push_back(c);
     return true;

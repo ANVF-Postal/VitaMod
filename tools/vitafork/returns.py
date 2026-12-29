@@ -61,6 +61,9 @@ def apply(replace):
     auto* module=pass.module;
     auto* in=module->input(FilterModule::kAudio)->source;
     in->buffer[n]+=audio;
+    if(!utils::isFinite(in->buffer[n]))
+      for(int j=0;j<poly_float::kSize;++j)
+        if(!std::isfinite(in->buffer[n][j])) in->buffer[n].set(j,0.f);
     auto dry=in->buffer[n];
     auto* dsp=pass.model;
     if(!dsp) return dry;

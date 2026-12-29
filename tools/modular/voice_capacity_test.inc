@@ -790,3 +790,54 @@
   engine->allSoundsOff();
   synth.loadInitPreset();
 }
+{
+  using namespace vita_mod;
+  synth.loadInitPreset();
+  PatchGraph graph;
+  auto carrier=graph.add(audioModule(Kind::Oscillator));
+  auto a=graph.add(audioModule(Kind::Filter,2));
+  auto b=graph.add(audioModule(Kind::Filter,1));
+  auto end=graph.add(audioModule(Kind::Filter,0));
+  auto out=graph.add(audioModule(Kind::Master));
+  Cable ret{{end,"out"},{carrier,"phase"},-.25f};
+  bool valid=audioConnect(graph,carrier,a)&&audioConnect(graph,a,end)&&
+      audioConnect(graph,carrier,b)&&audioConnect(graph,b,end)&&audioConnect(graph,end,out);
+  for(int i=1;i<=3;++i) {
+    auto prefix="filter_"+std::to_string(i)+"_";
+    controls.at(prefix+"rack_present")->set(1.f);
+    controls.at(prefix+"on")->set(1.f);
+    controls.at(prefix+"cutoff")->set(95.f);
+  }
+  controls.at("osc_1_random_phase")->set(0.f);
+  controls.at("osc_1_unison_voices")->set(3.f);
+  valid=valid && graph.connect(ret) && synth.setModularAudioGraph(graph.state());
+  auto saved=synth.saveToJson();
+  GraphState recalled;
+  valid=valid && synth.loadFromJson(saved) && synth.getModularAudioGraph(recalled) &&
+        recalled.cables==graph.state().cables;
+  for(int os:{0,1,2}) {
+    engine->allSoundsOff();
+    controls.at("oversampling")->set(float(os));
+    engine->checkOversampling();
+    for(int note=0;note<40;++note) {
+      engine->noteOn(40+note,.45f,0,0);
+      engine->process(64);
+    }
+    valid=valid && livePeak()>.00001f;
+    for(int size:{16,32,64,128}) {
+      engine->process(size);
+      for(int n=0;n<size;++n) for(int ch=0;ch<2;++ch)
+        valid=valid && std::isfinite(engine->output(0)->buffer[n][ch]);
+    }
+    controls.at("filter_2_on")->set(0.f);
+    valid=valid && livePeak()>.00001f;
+    controls.at("filter_2_on")->set(1.f);
+    valid=valid && graph.disconnect(ret) && synth.setModularAudioGraph(graph.state()) && livePeak()>.00001f;
+    ret.amount=-ret.amount;
+    valid=valid && graph.connect(ret) && synth.setModularAudioGraph(graph.state()) && livePeak()>.00001f;
+  }
+  std::cout<<"Branched filter return recall, unison, oversampling and steals "<<valid<<newLine;
+  ok=ok&&valid;
+  engine->allSoundsOff();
+  synth.loadInitPreset();
+}

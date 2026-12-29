@@ -10,6 +10,8 @@ struct PatchBatch {
   poly_float mix=0.f;
   poly_float delayed_output=0.f;
   vita_mod::ModuleId return_owner=0;
+  uint32_t return_path=0, return_edges=0, return_entry=0;
+  bool return_on=false;
 };
 using VoiceInstances=vita_mod::InstanceExchange<PatchBatch>;
 }

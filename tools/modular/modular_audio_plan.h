@@ -39,6 +39,7 @@ struct AudioPlan {
   using ModBank=std::array<std::array<Input,kModInputs>,(kOscillators>kFilters?kOscillators:kFilters)>;
   // One-based direct return pairing, independent of authoring order.
   std::array<uint8_t,kOscillators> return_filter{};
+  std::array<uint32_t,kOscillators> return_paths{};
   uint64_t second_sampler_mask=0;
   bool explicit_graph=false;
   // Derived on publication. Keep the ordinary slot order for identical sums.
@@ -90,7 +91,7 @@ struct AudioPlan {
   uint32_t destinations(int slot) const { return routes[slot]; }
   int order(int step) const { return filter_order[step]; }
   bool operator==(const AudioPlan& b) const {
-    return second_sampler_mask==b.second_sampler_mask && return_filter==b.return_filter && explicit_graph==b.explicit_graph && routes==b.routes && instances==b.instances &&
+    return second_sampler_mask==b.second_sampler_mask && return_paths==b.return_paths && return_filter==b.return_filter && explicit_graph==b.explicit_graph && routes==b.routes && instances==b.instances &&
       filter_order==b.filter_order && control_mask==b.control_mask &&
     amplitude==b.amplitude && pitch==b.pitch && phase==b.phase && cutoff==b.cutoff && wave_warp==b.wave_warp && spectral_warp==b.spectral_warp && filter_params==b.filter_params; }
 
@@ -165,8 +166,10 @@ struct AudioPlan {
     // The oscillator renders the paired filter in its inner loop. All other
     // inputs to that filter must therefore be available before the oscillator.
     for(int i=0;i<kOscillators;++i) if(return_filter[i]) {
-      int slot=kGenerators+return_filter[i]-1;
-      deps[i]=(deps[i]&~(1ull<<slot)) | (deps[slot]&~(1ull<<i));
+      deps[i]&=~(1ull<<(kGenerators+return_filter[i]-1));
+      const uint64_t internal=(uint64_t(return_paths[i])<<kGenerators)|(1ull<<i);
+      for(int f=0;f<kFilters;++f) if(return_paths[i]&filterBit(f))
+        deps[i]|=deps[kGenerators+f]&~internal;
     }
     return deps;
   }
@@ -322,22 +325,6 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
     next.routes[a.source]|=b.destination;
   }
   if(fx && !fx_to_master) return false;
-  std::array<bool,AudioPlan::kFilters> paired{};
-  for(const auto& c:state.cables) {
-    int source=bindings.at(c.from.module).source;
-    int dest=bindings.at(c.to.module).source;
-    if(source<AudioPlan::kGenerators || source>=AudioPlan::kSources ||
-       dest<0 || dest>=AudioPlan::kOscillators) continue;
-    int f=source-AudioPlan::kGenerators;
-    if(!(next.routes[dest]&AudioPlan::filterBit(f))) continue;
-    if(next.return_filter[dest]==f+1) continue;
-    if(paired[f] || next.return_filter[dest]) return false;
-    // A parameter feed from the carrier would need another sample dependency.
-    for(const auto& edge:state.cables)
-      if(edge.from.module==c.to.module && edge.to.module==c.from.module && edge.to.port!="in") return false;
-    paired[f]=true;
-    next.return_filter[dest]=uint8_t(f+1);
-  }
   // Retain old filter-only order accessor for the graph regression tests.
   std::array<int,AudioPlan::kFilters> indegree{};
   std::array<bool,AudioPlan::kFilters> done{};
@@ -350,6 +337,38 @@ inline bool compileAudioPlan(const GraphState& state, AudioPlan& result) {
     done[i]=true;
     next.filter_order[step]=uint8_t(i);
     for(int j=0;j<AudioPlan::kFilters;++j) if(next.filter(i)&AudioPlan::filterBit(j)) --indegree[j];
+  }
+  // Collapse each carrier and the audio DAG leading to its return into
+  // a sample loop. Keep external audio and parameter inputs block scheduled.
+  using R=AudioPlan;
+  uint32_t owned=0;
+  for(const auto& c:state.cables) {
+    int source=bindings.at(c.from.module).source;
+    int dest=bindings.at(c.to.module).source;
+    if(source<R::kGenerators || source>=R::kSources || dest<0 || dest>=R::kOscillators) continue;
+    int last=source-R::kGenerators;
+    if(next.return_filter[dest]==last+1) continue;
+    uint32_t forward=next.routes[dest]&(R::kEffects-1u);
+    for(auto f:next.filter_order) if(forward&R::filterBit(f)) forward|=next.filter(f);
+    if(!(forward&R::filterBit(last))) continue;
+    uint32_t path=R::filterBit(last);
+    for(int j=R::kFilters-1;j>=0;--j) {
+      int f=next.order(j);
+      if(next.filter(f)&path) path|=R::filterBit(f);
+    }
+    path&=forward;
+    if((owned&path) || next.return_filter[dest]) return false;
+    // Internal parameter dependencies would be instantaneous. Only the
+    // terminal filter may drive a delayed oscillator input.
+    for(const auto& edge:state.cables) {
+      if(edge.to.port=="in") continue;
+      int a=bindings.at(edge.from.module).source,b=bindings.at(edge.to.module).source;
+      auto inside=[&](int i){return i>=R::kGenerators && i<R::kSources && (path&R::filterBit(i-R::kGenerators));};
+      if((a==dest || inside(a)) && inside(b)) return false;
+    }
+    owned|=path;
+    next.return_paths[dest]=path;
+    next.return_filter[dest]=uint8_t(last+1);
   }
   if(VoiceSchedule::build(next.dependencies(),uint64_t((1ull<<AudioPlan::kSources)-1)).count!=AudioPlan::kSources) return false;
   next.fixed_dependencies=next.dependencies(0,0);

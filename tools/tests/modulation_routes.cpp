@@ -5,6 +5,35 @@
 #include <iostream>
 using namespace vita_mod;
 int main() {
+  {
+    PatchGraph graph;
+    auto osc=graph.add(audioModule(Kind::Oscillator));
+    auto ext=graph.add(audioModule(Kind::Oscillator,1));
+    auto a=graph.add(audioModule(Kind::Filter,3));
+    auto b=graph.add(audioModule(Kind::Filter,1));
+    auto c=graph.add(audioModule(Kind::Filter,0));
+    auto out=graph.add(audioModule(Kind::Master));
+    Cable ret{{c,"out"},{osc,"phase"},-.25f};
+    assert(graph.connect(ret) && audioConnect(graph,osc,a) && audioConnect(graph,a,c));
+    assert(audioConnect(graph,osc,b) && audioConnect(graph,b,c) && audioConnect(graph,ext,b));
+    assert(audioConnect(graph,c,out) && audioConnect(graph,a,out));
+    AudioPlan plan;
+    auto state=graph.state();
+    for(size_t n=0;n<state.cables.size();++n) {
+      std::rotate(state.cables.begin(),state.cables.begin()+1,state.cables.end());
+      assert(compileAudioPlan(state,plan) && plan.return_paths[0]==11 && plan.return_filter[0]==1);
+      auto deps=plan.renderDependencies(~0ull,~0ull);
+      assert(deps[0]==2 && filterReturn(state,ret));
+      auto live=plan.audibleSources(deps,~0ull);
+      assert(live==(3ull|(11ull<<AudioPlan::kGenerators)));
+      assert(VoiceSchedule::build(deps,live).count==5);
+    }
+    assert(!audioConnect(graph,c,a));
+    auto invalid=state;
+    invalid.cables.push_back({{a,"out"},{b,"drive"},.1f});
+    assert(!compileAudioPlan(invalid,plan));
+    assert(graph.disconnect(ret) && compileAudioPlan(graph.state(),plan) && !plan.return_paths[0]);
+  }
   for(const char* key:{"pitch","phase","level","wave_warp","spectral_warp"}) {
     PatchGraph pair;
     auto osc=pair.add(audioModule(Kind::Oscillator));
