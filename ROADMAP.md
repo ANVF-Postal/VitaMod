@@ -93,9 +93,15 @@ Define delayed edges, read/write order and reset behavior before exposing arbitr
 
 In v1.29.0, enable Patch mode and right-click the sampler grip to remove the player. Save and reopen with no sampler. Add Module → Sampler creates an enabled player with the default sound and no cables. Deletion clears native sample modulation and switches sample FM/RM oscillators to None. Legacy patches retain their implicit player and original automation names.
 
-The producer still owns one sample player outside the 24 oscillator/filter slots. Its raw signal feeds native sample FM/RM. Before expanding capacity, give each instance a stable identity, sample reference, playback state, controls, output and independent routing. Resolve sample FM/RM references explicitly. Do not reconnect to a different sample after reordering or reusing a slot. Retain the legacy sample binding and automation for existing presets.
+### Independent players (v1.30.0)
 
-Verify two different samples playing through separate filters, save and reload, reorder, delete one during playback and remove both. Confirm the surviving instance retains its asset and cables. Document the voice and memory budget before setting a capacity.
+In Patch mode, use Add Module → Sampler again to create SMP 2. Each player has its own embedded sample, note playback, waveform, pitch, loop, pan, level and cable output. Place the cards in either order. SMP 1 keeps the original automation IDs and native sample FM/RM input. SMP 2 controls are private preset data. Removing SMP 1 clears the sample FM/RM selections. Removing SMP 2 leaves them alone. Save copies before loading patches in older builds.
+
+The initial limit is two players alongside the 24 oscillator/filter slots. Each player shares its asset across voices and uses a separate playback processor per voice batch. The same 33-voice engine limit applies. No player runs in Patch mode unless the graph contains it. The routing plan measures 7,880 bytes in the Linux test build against an 8,192-byte limit.
+
+Budget approximately 32 bytes per frame per channel for playback and loop buffers including the 2× and downsampled levels. Two 10-second stereo clips at 48 kHz use about 59 MiB in these buffers alone. Decoding, editor buffers, preset encoding and replacement can increase peak usage. Measure long stereo assets and high-polyphony CPU before expanding this pool.
+
+Remaining work includes explicit selection of a sampler by ID for native FM/RM and listening tests during voice stealing and live asset changes.
 
 ### Expandable modulation sources
 

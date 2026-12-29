@@ -8,9 +8,16 @@
   old["vitamod_voice_order"]="9A1B2C3D45678";
   auto& values=old["settings"];
   while(values["wavetables"].size()>8) values["wavetables"].erase(values["wavetables"].size()-1);
+  int private_players=0;
   bool appended=false,stable=true;
   for(int i=0;i<vital::Parameters::getNumParameters();++i) {
     const auto& detail=*vital::Parameters::getDetails(i);
+    if(detail.name.compare(0,5,"smp2_")==0) {
+      ++private_players;
+      stable=stable && patchOnlyParameter(detail.name) && detail.version_added==0x011e00;
+      values.erase(detail.name);
+      continue;
+    }
     if(detail.version_added==0x011400) {
       appended=true;
       values.erase(detail.name);
@@ -18,7 +25,7 @@
   }
   controls["osc_9_rack_present"]->set(1.f);
   controls["filter_5_rack_present"]->set(1.f);
-  bool migrated=appended && stable && synth.loadFromJson(old) &&
+  bool migrated=private_players==11 && appended && stable && synth.loadFromJson(old) &&
     controls["osc_9_rack_present"]->value()==0.f && controls["filter_5_rack_present"]->value()==0.f;
   auto order=decodeVoiceRack(synth.getVoiceRackOrder().toStdString(),"","",Plan::kGenerators,Plan::kFilters);
   migrated=migrated && order.size()==Plan::kSources && order[0]==Plan::kOscillators && order[1]==Plan::kGenerators;
@@ -422,7 +429,8 @@
   auto saved=synth.saveToJson();
   synth.loadInitPreset();
   GraphState loaded;
-  bool recall=synth.loadFromJson(saved) && synth.getModularAudioGraph(loaded) &&
+  auto broken=saved; broken["settings"]["smp2_asset"]["samples"]="";
+  bool recall=!synth.loadFromJson(broken) && synth.loadFromJson(saved) && synth.getModularAudioGraph(loaded) &&
       loaded.cables==players.state().cables && a->getName()=="Primary" && b->getName()=="Independent" &&
       controls.at("smp2_transpose")->value()==7.f && controls.at("sample_transpose")->value()==0.f;
   engine->noteOn(60,.7f,0,0);

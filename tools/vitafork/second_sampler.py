@@ -147,3 +147,21 @@ vital::Sample* SynthBase::getSample() {''')
     replace(p,'bool available=patch_mode_ && !voicePresent(vital::kNumOscillators);','bool available=patch_mode_ && (!voicePresent(vital::kNumOscillators) || !voicePresent(vital::kNumOscillators+1));')
     replace(p,'"SAMPLER (IN RACK)"','"SAMPLER (2/2)"')
     replace('src/standalone/main.cpp','#include "macro_rack_test.h"','#include "macro_rack_test.h"\n#include "sample_source.h"')
+    # Check the new embedded payload before touching live controls or waveforms.
+    replace('src/common/load_save.cpp','    if(!vita_mod::compileAudioPlan(patch.state(), plan)) return false;', '''    if(!vita_mod::compileAudioPlan(patch.state(), plan)) return false;
+    if(plan.instances[vita_mod::AudioPlan::kOscillators+1]) {
+      auto& asset=data["settings"]["smp2_asset"];
+      if(!asset.is_object() || !asset["length"].is_number_integer() ||
+         !asset["sample_rate"].is_number_integer() || !asset["name"].is_string()) return false;
+      double frames=asset["length"].get<double>(), rate=asset["sample_rate"].get<double>();
+      if(frames<4 || frames>17640000 || rate<1 || rate>2147483647) return false;
+      auto validChannel=[&](const char* key) {
+        if(!asset[key].is_string()) return false;
+        auto encoded=asset[key].get<std::string>();
+        size_t bytes=size_t(frames)*2;
+        if(encoded.size()!=4*((bytes+2)/3)) return false;
+        MemoryOutputStream stream;
+        return Base64::convertFromBase64(stream,String(encoded)) && stream.getDataSize()==bytes;
+      };
+      if(!validChannel("samples") || (asset.count("samples_stereo") && !validChannel("samples_stereo"))) return false;
+    }''')
