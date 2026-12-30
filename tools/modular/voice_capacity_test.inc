@@ -921,3 +921,47 @@
   std::cout<<"Control cache wake, clone and removal "<<valid<<newLine;
   ok=ok&&valid;
 }
+{
+  using namespace vita_mod;
+  using Mode=SynthBase::InitMode;
+  GraphState graph;
+  synth.loadInitPreset(Mode::Patch);
+  bool valid=synth.getModularAudioGraph(graph) && graph.modules.size()==3 &&
+      graph.cables.size()==2 && rawNotePeak()>.001f;
+  auto basic=synth.saveToJson();
+  synth.loadInitPreset(Mode::Empty);
+  float silent=rawNotePeak();
+  valid=valid && synth.getModularAudioGraph(graph) && graph.modules.size()==2 &&
+      graph.cables.size()==1 && silent>=0 && silent<.00001f;
+  auto empty=synth.saveToJson();
+  synth.loadInitPreset(Mode::Classic);
+  valid=valid && !synth.getModularAudioGraph(graph) && synth.getPresetName()=="Init Classic Preset" &&
+      controls.at("osc_3_rack_present")->value()>.5f && controls.at("osc_4_rack_present")->value()<.5f &&
+      controls.at("filter_2_rack_present")->value()>.5f && controls.at("smp1_present")->value()>.5f &&
+      rawNotePeak()>.001f;
+  auto classic=synth.saveToJson();
+  valid=valid && synth.loadFromJson(empty) && synth.getModularAudioGraph(graph) && graph.modules.size()==2 &&
+      synth.loadFromJson(classic) && !synth.getModularAudioGraph(graph) &&
+      synth.loadFromJson(basic) && synth.getModularAudioGraph(graph) && graph.modules.size()==3;
+  std::cout<<"Patch, empty and classic init audio and recall "<<valid<<newLine;
+  ok=ok&&valid;
+  if(valid) {
+    PatchCableHistory history;
+    auto publish=[&](const GraphState& next) {
+      if(!synth.setModularAudioGraph(next)) return false;
+      graph=next; return true;
+    };
+    auto disconnected=graph;
+    auto osc=boundModule(graph,audioModule(Kind::Oscillator));
+    disconnected.cables.erase(std::remove_if(disconnected.cables.begin(),disconnected.cables.end(),
+        [osc](const Cable& c){return c.from.module==osc;}),disconnected.cables.end());
+    history.record(graph,disconnected);
+    bool edited=publish(disconnected) && rawNotePeak()<.00001f &&
+      !history.step(false,graph,[](const GraphState&){return false;}) &&
+      history.step(false,graph,publish) && rawNotePeak()>.001f &&
+      history.step(true,graph,publish) && rawNotePeak()<.00001f;
+    std::cout<<"Cable undo and redo audio "<<edited<<newLine;
+    ok=ok&&edited;
+  }
+  synth.loadInitPreset();
+}
