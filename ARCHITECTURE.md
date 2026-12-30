@@ -86,6 +86,18 @@ The compiler intersects the filters downstream of a carrier with the ancestors o
 
 Each voice batch prepares separate modulation buffers for the filters in topological order. Each internal sample reads previous history, renders the carrier, adds its signal to the selected stages and sums parallel branches before committing the terminal output. Filter outputs remain available for other routes. The block router skips edges consumed inside the sample loop. History is local to the voice batch. Ownership, model, bypass and internal routing changes invalidate it. Retriggers clear the affected lanes. The renderer suppresses nonfinite samples before committing and clamps feedback to the signed unit range.
 
+## Patch initialization and history (1.36.0)
+
+New instances install the same explicit graph as the basic Patch initializer before the editor opens. The empty initializer retains the FX-to-OUT route. Classic restores the native control defaults and clears explicit routing. Opening a saved graph or native project supersedes the startup state.
+
+Cable history belongs to the rack editor. Each step goes through the graph compiler and the existing publication path. Failed publication leaves both stacks intact. A depth drag records the state at its first accepted change. Restoring a snapshot keeps the module ID high-water mark. Full rack edits require restoring assets, parameter bindings and ordering together before they can join this history.
+
+## Multiple FX lanes (planned)
+
+Give each lane a persistent ID, its own ordered processors, gain and bypass. Mix voice signals into each lane before running global effects. Multiple lanes can feed OUT in parallel. Represent sends and returns explicitly, and reject instantaneous feedback. Keep lane IDs stable when users reorder them.
+
+Open existing single-chain patches on FX 1 with their original effect order, bypass settings and automation. Preserve the direct OUT path. Test parallel summing, sends, latency, tails and recall before finalizing the Vital converter.
+
 ## Remaining migration work
 
 Consider assignable host parameters for internal controls, reducing duplicate legacy storage, and moving expensive UI preparation to a dedicated worker. The current engine still uses bounded control and routing arrays. Host state restore follows the original suspend-and-load path.

@@ -1,6 +1,6 @@
 # VitaMod development roadmap
 
-The baseline on `main` is v1.25.0. Phase 4 has reached release candidate v1.35.1 on `phase/4-feedback`. This plan puts engine work ahead of new modules. See [architecture and preset conversion](ARCHITECTURE.md) for the current constraints and [build notes](docs/Vital-fork-first-build.md) for the implementation history and manual checks.
+The baseline on `main` is v1.35.1. Phase 5 is in progress on `phase/5-patch-management`. This plan puts engine work ahead of new modules. See [architecture and preset conversion](ARCHITECTURE.md) for the current constraints and [build notes](docs/Vital-fork-first-build.md) for the implementation history and manual checks.
 
 ## Branches and releases
 
@@ -50,7 +50,7 @@ Presets that use these additional sources store stable control names in graph sc
 
 Patch an oscillator output to its own pitch, phase, level, wave warp amount or spectral warp amount. Use **Scale depth** to assign any of the 36 control sources. For example, set pitch feedback to a modest positive depth, select velocity and hold two notes struck at different velocities. Each note scales its own feedback. The warp algorithm selectors stay unpatchable.
 
-This uses the existing schema 3 control bindings. Keep the synthetic native preset and previous VitaMod recall tests running during engine changes. Collect genuine Vital exports when available. Phase 5 covers conversion reporting and broader migration work.
+This uses the existing schema 3 control bindings. Keep the synthetic native preset and previous VitaMod recall tests running during engine changes. Collect genuine Vital exports when available. Keep conversion fixtures through the FX redesign. Final conversion reporting follows in Phase 8.
 
 ### Matrix editing (v1.25.0)
 
@@ -147,11 +147,20 @@ Keep the six host envelopes available during held notes. Reuse a single curve va
 
 ## 5. Complete patch management
 
-Finish preset migration, conversion reporting, empty and basic Init states, stable automation, transactional undo/redo, duplication, renaming and intelligent deletion. Preserve unused modules and their settings. Compatibility work starts at the baseline and continues through this phase.
+### Init presets and cable history (v1.36.0)
+
+- **Init Preset** starts a fresh instance in Patch mode. OSC 1 feeds FX 1, which feeds OUT.
+- **Init Empty Preset** leaves the output shelf connected and the voice rack empty.
+- **Init Classic Preset** uses three oscillator slots, one sampler and two filters. Each filter uses the original OSC1/OSC2, OSC3/SMP and centered serial input layout. Choose Enable patch mode for more modules. Earlier native presets that use extra oscillators keep the expanded inputs.
+- Use Undo Cable Edit and Redo Cable Edit in the preset menu after editing rack cables. The editor keeps 64 steps and treats a depth drag as one edit. New edits clear redo. Loading another preset, changing voice modules or leaving the editor ends this history.
+
+### Next steps
+
+Extend transactions to knobs, module edits, assets, the native matrix and rack order. Add duplication, renaming and intelligent deletion. Preserve unused modules, their settings and host automation identities. Maintain compatibility fixtures throughout development.
 
 ## 6. Expand effects routing
 
-Support serial and parallel chains, sends, returns and explicit mixing. Define where voice signals become global and preserve existing effect order and tails on import.
+Support multiple independent FX lanes with serial effects within each lane, parallel paths, sends, returns and explicit mixing. Define where voice signals become global and preserve existing effect order and tails on import. See the [FX lane design](ARCHITECTURE.md#multiple-fx-lanes-planned).
 
 ## 7. Add new modules
 
@@ -166,6 +175,10 @@ Add a voice-local module with two audio inputs, A (carrier) and B (modulator), a
 - Verify 440 Hz × 100 Hz sine inputs produce 340 Hz and 540 Hz with no residual carrier in full RM. Check phase inversion with B = −1, silence with B = 0, bypass, live disconnection, voice isolation and preset recall.
 - Keep this separate from oscillator warp algorithms. Use the graph’s existing cycle rules and require an explicit delay for feedback.
 
-## Release checks
+## 8. Complete original Vital conversion
+
+Convert a copy of each source preset and report unsupported features. Validate imported and reopened patches against original renders after the new FX routing is stable. Keep Classic available as a simpler workflow. Revisit native playback retirement only after conversion fidelity and project recall are verified.
+
+## 9. Release checks
 
 Exercise multiple sample rates, host buffer sizes, voice counts, long editing sessions and user assets. Check standalone and plugin behavior, automation recall, accessibility and packaging. Document any intentional sound differences. Phase numbers describe sequencing, not promised release versions.
